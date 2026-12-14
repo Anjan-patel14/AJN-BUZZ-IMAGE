@@ -6,13 +6,26 @@ const KEY = 'ajn_buzz_cookie_consent';
 
 export function CookieConsent() {
   const [visible, setVisible] = useState(false);
+
   useEffect(() => {
-    setVisible(!localStorage.getItem(KEY));
+    const sync = () => {
+      try {
+        setVisible(!localStorage.getItem(KEY));
+      } catch {
+        setVisible(false);
+      }
+    };
+    sync();
+    window.addEventListener('ajn-buzz-cookie-consent-changed', sync);
+    return () => window.removeEventListener('ajn-buzz-cookie-consent-changed', sync);
   }, []);
+
   if (!visible) return null;
 
   const choose = (value: 'accepted' | 'essential') => {
-    localStorage.setItem(KEY, value);
+    try {
+      localStorage.setItem(KEY, value);
+    } catch {}
     window.dispatchEvent(new Event('ajn-buzz-cookie-consent-changed'));
     setVisible(false);
   };
@@ -20,13 +33,12 @@ export function CookieConsent() {
   return (
     <div className="cookie-consent" role="dialog" aria-label="Cookie and storage preferences">
       <div>
-        <b>Cookie &amp; local storage notice</b>
+        <b>Cookies &amp; local storage</b>
         <p>
-          AJN BUZZ IMAGE processes images locally in your browser and uses <code>localStorage</code> for saved presets, favorites, and recent tools. The Google AdSense tag loads in the site header for publisher verification, while optional in-page ad slots remain off unless you select &ldquo;Allow optional ads&rdquo;. See our{' '}
+          Images process locally in your browser. Local storage saves presets and favorites; optional ads stay off unless enabled.{' '}
           <Link href="/privacy" style={{ textDecoration: 'underline', fontWeight: 700, color: 'var(--ajn-blue)' }}>
-            Privacy Policy
+            Privacy
           </Link>
-          .
         </p>
       </div>
       <div className="cookie-actions">

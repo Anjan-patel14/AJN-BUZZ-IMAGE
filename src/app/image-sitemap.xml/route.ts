@@ -22,6 +22,21 @@ const HOME_STUDIO_IMAGES = [
     title: 'Compress Image to Exact KB Targets',
     caption: 'Hit 20 KB, 50 KB, or 100 KB upload limits with live Before/After quality comparison.',
   },
+  {
+    src: '/images/studio/workflow-upload.jpg',
+    title: 'Step 1 — Drop, Choose, or Paste an Image Locally',
+    caption: 'Start directly in the browser studio with drag-and-drop, file selection, or clipboard paste.',
+  },
+  {
+    src: '/images/studio/workflow-compare.jpg',
+    title: 'Step 2 — Inspect Live Before and After Comparison',
+    caption: 'Verify exact pixel dimensions, millimeter sizing, DPI headers, and KB reduction in real time.',
+  },
+  {
+    src: '/images/studio/workflow-export.jpg',
+    title: 'Step 3 — Download Locally and Print Clean Sheets',
+    caption: 'Save verified images directly from browser memory and keep reusable local presets.',
+  },
 ];
 
 export function GET() {

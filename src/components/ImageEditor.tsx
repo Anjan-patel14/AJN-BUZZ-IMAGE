@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import {
   useCallback,
   useEffect,
@@ -9,6 +10,7 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   Columns2,
   Download,
@@ -34,6 +36,7 @@ import {
 import {
   applyBrushStrokesToCanvas,
   compressImage,
+  detectFileTransparency,
   detectSignatureInkBounds,
   imageDimensions,
   measureEdgeVariance,
@@ -42,14 +45,15 @@ import {
   processImage,
   releaseCanvas,
   removeEdgeConnectedPaperBackground,
+  validateExportResult,
   type CompressionMode,
   type ImageOptions,
   type ImageProcessResult,
   type OutputFormat,
 } from '@/lib/image-engine';
-import type { ImageTool, PhysicalUnit } from '@/lib/image-tools';
+import { TOOL_MAP, type ImageTool, type PhysicalUnit, type ToolId } from '@/lib/image-tools';
 import { markRecentTool, savedPresets, savePreset } from '@/lib/tool-state';
-import { consumeHandoffFile } from '@/lib/workspace-handoff';
+import { consumeHandoffFile, setHandoffFile } from '@/lib/workspace-handoff';
 import { CanvasStage } from './CanvasStage';
 import { FeedbackModal } from './FeedbackModal';
 import { SignaturePad } from './SignaturePad';
@@ -304,6 +308,7 @@ const SIGNATURE_INK_PRESETS = [
 ];
 
 export function ImageEditor({ tool }: { tool: ImageTool }) {
+  const router = useRouter();
   const [files, setFiles] = useState<File[]>([]);
   const [sourceUrl, setSourceUrl] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
@@ -314,6 +319,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
   const [showFaceGuide, setShowFaceGuide] = useState(tool.workflow === 'photo-preset');
   const [isOffline, setIsOffline] = useState(false);
   const [sourceMeta, setSourceMeta] = useState<SourceTelemetry | null>(null);
+  const [sourceHasTransparency, setSourceHasTransparency] = useState(false);
   const [results, setResults] = useState<ProcessedItem[]>([]);
   const [batchBlob, setBatchBlob] = useState<Blob | null>(null);
   const [error, setError] = useState('');
@@ -458,6 +464,41 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Support pasting copied screenshots/images via Ctrl+V / Cmd+V directly into any tool
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item && item.kind === 'file' && item.type.startsWith('image/')) {
+          const pasted = item.getAsFile();
+          if (pasted) {
+            e.preventDefault();
+            const ext = pasted.type === 'image/jpeg' ? 'jpg' : pasted.type === 'image/webp' ? 'webp' : 'png';
+            const named =
+              pasted.name && pasted.name !== 'image.png'
+                ? pasted
+                : new File([pasted], `pasted-image.${ext}`, { type: pasted.type });
+            if (tool.workflow === 'signature-maker') setSigInputMode('upload');
+            void choose([named]);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool.workflow]);
 
   useEffect(() => {
     const syncOnline = () => setIsOffline(typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -768,6 +809,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     cancelActiveJob(false);
     setFiles([]);
     setSourceMeta(null);
+    setSourceHasTransparency(false);
     setPadCanvasSource(null);
     setPadClearTrigger(t => t + 1);
     setIsPadActive(false);
@@ -1113,6 +1155,8 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
 
     try {
       const dimensions = await imageDimensions(first);
+      const hasAlpha = await detectFileTransparency(first).catch(() => false);
+      setSourceHasTransparency(hasAlpha);
       setRatio(dimensions.width / dimensions.height);
       const divisor = gcd(dimensions.width, dimensions.height);
       const orientation =
@@ -1212,6 +1256,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
         try {
           const processed = await processOne(activeFile, controller.signal, undefined, true);
           if (runId !== previewRun.current || controller.signal.aborted) return;
+          if (!validateExportResult(processed).ok) return;
           const nextUrl = makeObjectUrl(processed.blob);
           setPreviewUrl(current => {
             if (current) revokeObjectUrl(current);
@@ -1299,6 +1344,10 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
         );
         if (controller.signal.aborted || currentSeq !== runSeqRef.current) {
           throw new Error('Processing cancelled.');
+        }
+        const exportCheck = validateExportResult(processed);
+        if (!exportCheck.ok) {
+          throw new Error(exportCheck.error);
         }
         const ext = outputExt(processed.type);
         const suffix = options.a4Sheet ? `${tool.id}-a4-sheet` : tool.id;
@@ -1662,6 +1711,46 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
   const memoryAdvisory =
     sourceMeta && (Number(sourceMeta.megapixels) > 12 || sourceMeta.size > 10 * 1024 * 1024);
 
+  const effectiveOutFmt: OutputFormat =
+    forcedType ||
+    (isCompressTool
+      ? compressOutput === 'keep'
+        ? (files[0] && sourceFormat(files[0])) || 'image/jpeg'
+        : compressOutput
+      : options.format || 'image/jpeg');
+  const showTransparencyWarning =
+    sourceHasTransparency &&
+    effectiveOutFmt === 'image/jpeg' &&
+    !['remove-bg', 'signature-remove-bg', 'signature-png', 'signature-maker'].includes(tool.workflow);
+
+  const nextToolHandoffs = useMemo(() => {
+    const candidates: ToolId[] =
+      tool.category === 'Signature'
+        ? ['signature-size-reducer', 'signature-resize', 'signature-background-remover', 'compress-to-kb']
+        : tool.category === 'Photo Size'
+        ? ['compress-to-kb', 'dpi-changer', 'remove-metadata', 'resize']
+        : tool.category === 'Optimize'
+        ? ['resize', 'convert', 'remove-metadata', 'dpi-changer']
+        : ['compress-to-kb', 'dpi-changer', 'remove-metadata', 'convert'];
+    return candidates
+      .filter(id => id !== tool.id)
+      .map(id => TOOL_MAP.get(id))
+      .filter((t): t is ImageTool => Boolean(t))
+      .slice(0, 3);
+  }, [tool.category, tool.id]);
+
+  async function continueInTool(targetId: ToolId) {
+    if (!activeExportResult) return;
+    const nextFile = new File([activeExportResult.blob], activeExportResult.name, {
+      type: activeExportResult.type,
+    });
+    await setHandoffFile(nextFile);
+    router.push(`/${targetId}`);
+  }
+
+  const hasLoadedInput = files.length > 0 || Boolean(sourceUrl) || isPadActive;
+  const currentWorkflowStep = !hasLoadedInput ? 1 : activeExportResult ? 3 : 2;
+
   const compressInsights = useMemo(() => {
     if (!isCompressTool || !activeExportResult || !sourceMeta) return null;
     const isTargetMode = tool.workflow !== 'compress' || compressMode === 'target';
@@ -1819,6 +1908,21 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           : error || message || ''}
       </div>
       <section className="editor-preview panel">
+        <ol className="editor-step-strip" aria-label="Workflow steps">
+          <li className={currentWorkflowStep >= 1 ? (currentWorkflowStep > 1 ? 'done' : 'active') : ''}>
+            <span className="step-dot">1</span>
+            <span>{tool.workflow === 'signature-maker' ? 'Draw or upload' : 'Upload image'}</span>
+          </li>
+          <li className={currentWorkflowStep >= 2 ? (currentWorkflowStep > 2 ? 'done' : 'active') : ''}>
+            <span className="step-dot">2</span>
+            <span>Adjust settings</span>
+          </li>
+          <li className={currentWorkflowStep === 3 ? 'active' : ''}>
+            <span className="step-dot">3</span>
+            <span>Verify &amp; download</span>
+          </li>
+        </ol>
+
         {isOffline ? (
           <div
             className="notice"
@@ -1838,6 +1942,12 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
               Large image detected ({sourceMeta?.megapixels} MP · {sourceMeta ? formatBytes(sourceMeta.size) : ''}).
               To prevent mobile browser crashes, processing is safely capped at 16.7 MP — JPG or WebP output is recommended.
             </span>
+          </div>
+        ) : null}
+
+        {showTransparencyWarning ? (
+          <div className="notice warning" role="status" style={{ marginTop: 0, marginBottom: 10 }}>
+            Transparent pixels detected — JPG export flattens transparent areas to white. Switch to PNG or WebP to preserve transparency.
           </div>
         ) : null}
 
@@ -1990,8 +2100,8 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
                   : isWindowDragging
                   ? 'Drop image into this zone'
                   : tool.workflow === 'signature-maker'
-                  ? 'Drag & drop a scanned signature photo, or click to upload'
-                  : 'Drag & drop image here, or click to choose'}
+                  ? 'Drag & drop a scanned signature, click, or paste (Ctrl+V)'
+                  : 'Drag & drop image here, click to choose, or paste (Ctrl+V)'}
               </b>
               <span>
                 {isDragging
@@ -3824,6 +3934,23 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
                 <RefreshCcw size={18} /> Process another
               </button>
             </div>
+            {results.length <= 1 && nextToolHandoffs.length > 0 ? (
+              <div className="result-handoff">
+                <span className="result-handoff-label">Continue with this result:</span>
+                <div className="result-handoff-links">
+                  {nextToolHandoffs.map(nextTool => (
+                    <button
+                      key={nextTool.id}
+                      type="button"
+                      className="result-handoff-btn"
+                      onClick={() => void continueInTool(nextTool.id)}
+                    >
+                      {nextTool.shortName} <ArrowRight size={12} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : null}
         </div>

@@ -19,8 +19,11 @@ import {
 } from 'lucide-react';
 import {
   compressImage,
+  detectFileTransparency,
   imageDimensions,
   processImage,
+  validateExportResult,
+  validateImageFile,
   type ImageProcessResult,
 } from '@/lib/image-engine';
 import { IMAGE_TOOLS, TOOL_MAP, type ToolId } from '@/lib/image-tools';
@@ -116,7 +119,7 @@ export function UnifiedWorkspace() {
   const dropPulseTimerRef = useRef<number | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState('');
-  const [meta, setMeta] = useState<{ width: number; height: number; size: number; type: string } | null>(null);
+  const [meta, setMeta] = useState<{ width: number; height: number; size: number; type: string; hasTransparency?: boolean } | null>(null);
   const [activeAction, setActiveAction] = useState<QuickActionId>('auto-optimize');
   const [result, setResult] = useState<ImageProcessResult | null>(null);
   const [resultUrl, setResultUrl] = useState('');
@@ -310,6 +313,12 @@ export function UnifiedWorkspace() {
 
       if (seq !== runSeqRef.current) return;
 
+      const exportCheck = validateExportResult(processed);
+      if (!exportCheck.ok) {
+        setError(exportCheck.error);
+        return;
+      }
+
       const nextUrl = URL.createObjectURL(processed.blob);
       setResult(processed);
       setResultUrl(prev => {
@@ -326,23 +335,12 @@ export function UnifiedWorkspace() {
     }
   }, []);
 
-  async function handleSelectFile(selected: File | null, fromDrop = false) {
+  const handleSelectFile = useCallback(async (selected: File | null, fromDrop = false) => {
     if (!selected) return;
     setError('');
-    if (selected.size === 0) {
-      setError('This file appears to be empty (0 bytes). Please select a valid image.');
-      return;
-    }
-    if (/\.(heic|heif)$/i.test(selected.name) || selected.type === 'image/heic' || selected.type === 'image/heif') {
-      setError('HEIC/HEIF photos are not natively decoded in most browsers yet. Export as JPG, PNG, or WebP first.');
-      return;
-    }
-    if (!selected.type.startsWith('image/') && !/\.(jpe?g|png|webp|gif|svg|bmp|avif)$/i.test(selected.name)) {
-      setError('Please choose a valid JPG, PNG, WebP, GIF, or SVG image.');
-      return;
-    }
-    if (selected.size > 30 * 1024 * 1024) {
-      setError('This file exceeds the 30 MB browser memory safety limit.');
+    const check = validateImageFile(selected, 30);
+    if (!check.ok) {
+      setError(check.error);
       return;
     }
     if (fromDrop) {
@@ -352,6 +350,7 @@ export function UnifiedWorkspace() {
     }
     try {
       const dims = await imageDimensions(selected);
+      const hasTransparency = await detectFileTransparency(selected).catch(() => false);
       const nextUrl = URL.createObjectURL(selected);
       setSourceUrl(prev => {
         if (prev) URL.revokeObjectURL(prev);
@@ -363,6 +362,7 @@ export function UnifiedWorkspace() {
         height: dims.height,
         size: selected.size,
         type: (selected.type || 'image/jpeg').replace('image/', '').toUpperCase(),
+        hasTransparency,
       });
       const ratio = dims.width / Math.max(1, dims.height);
       const smartDefault: QuickActionId =
@@ -373,10 +373,47 @@ export function UnifiedWorkspace() {
           : 'auto-optimize';
       setActiveAction(smartDefault);
       void runQuickAction(selected, smartDefault);
-    } catch {
-      setError('Could not decode this image. Please try another JPG, PNG, or WebP file.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not decode this image. Please try another JPG, PNG, or WebP file.'
+      );
     }
-  }
+  }, [runQuickAction]);
+
+  // Allow users to paste screenshots or copied images directly with Ctrl+V / Cmd+V
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item && item.kind === 'file' && item.type.startsWith('image/')) {
+          const pasted = item.getAsFile();
+          if (pasted) {
+            e.preventDefault();
+            const ext = pasted.type === 'image/jpeg' ? 'jpg' : pasted.type === 'image/webp' ? 'webp' : 'png';
+            const named =
+              pasted.name && pasted.name !== 'image.png'
+                ? pasted
+                : new File([pasted], `pasted-image.${ext}`, { type: pasted.type });
+            void handleSelectFile(named, true);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [handleSelectFile]);
 
   function handleZoneDragEnter(e: React.DragEvent<HTMLElement>) {
     e.preventDefault();
@@ -518,7 +555,7 @@ export function UnifiedWorkspace() {
                       : 'Release to open in studio'
                     : isWindowDragging
                     ? 'Drop image into this zone'
-                    : 'Drop an image here, or choose a file'}
+                    : 'Drop, choose, or paste (Ctrl+V) an image'}
                 </strong>
                 <span>
                   {isDragging
@@ -762,6 +799,11 @@ export function UnifiedWorkspace() {
                 <div className="unified-download-box">
                   <div className="unified-download-note">
                     {result.note || `Output ready: ${result.width} × ${result.height} px (${formatBytes(result.blob.size)}).`}
+                    {meta?.hasTransparency && result.type === 'image/jpeg' ? (
+                      <span style={{ display: 'block', marginTop: 4, color: '#92400e', fontSize: 11.5 }}>
+                        Transparent areas were flattened onto a crisp white background for JPG compatibility.
+                      </span>
+                    ) : null}
                   </div>
                   <div className="unified-download-actions">
                     <button

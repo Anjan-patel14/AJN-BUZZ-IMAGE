@@ -284,29 +284,62 @@ export default function Home() {
               </div>
             </div>
             <div className="how-grid">
-              <article>
-                <span>01</span>
-                <h3>Drop once or pick a tool</h3>
-                <p>
-                  Start in the unified workspace above for instant compression or passport sizing, or open any
-                  specialized tool directly.
-                </p>
+              <article className="how-step-card">
+                <div className="how-step-media">
+                  <Image
+                    src="/images/studio/workflow-upload.jpg"
+                    alt="Minimalist studio desk with a laptop ready to drop, select, or paste photos"
+                    width={800}
+                    height={600}
+                    className="how-step-img"
+                  />
+                  <span className="how-step-num">01</span>
+                </div>
+                <div className="how-step-body">
+                  <h3>Drop, paste, or pick a tool</h3>
+                  <p>
+                    Start in the unified studio above with drag-and-drop or Ctrl+V paste, or jump directly into any
+                    of the 30 focused tools.
+                  </p>
+                </div>
               </article>
-              <article>
-                <span>02</span>
-                <h3>Inspect live before/after</h3>
-                <p>
-                  Adjust exact KB limits, pixels, CM/MM/inches, DPI, crop guides, or signature cleanup and see
-                  changes instantaneously.
-                </p>
+              <article className="how-step-card">
+                <div className="how-step-media">
+                  <Image
+                    src="/images/studio/workflow-compare.jpg"
+                    alt="Side-by-side photographic prints inspected with a brass loupe and millimeter ruler"
+                    width={800}
+                    height={600}
+                    className="how-step-img"
+                  />
+                  <span className="how-step-num">02</span>
+                </div>
+                <div className="how-step-body">
+                  <h3>Inspect live before &amp; after</h3>
+                  <p>
+                    Adjust exact KB targets, pixels, CM/MM/inches, 300 DPI headers, crop guides, or signature
+                    cleanup and verify changes instantaneously.
+                  </p>
+                </div>
               </article>
-              <article>
-                <span>03</span>
-                <h3>Download locally &amp; save presets</h3>
-                <p>
-                  Save your processed image straight from browser memory. Keep favourite settings as reusable
-                  presets with JSON backup.
-                </p>
+              <article className="how-step-card">
+                <div className="how-step-media">
+                  <Image
+                    src="/images/studio/workflow-export.jpg"
+                    alt="Trimmed passport photo strips and fine-art prints arranged beside a studio laptop"
+                    width={800}
+                    height={600}
+                    className="how-step-img"
+                  />
+                  <span className="how-step-num">03</span>
+                </div>
+                <div className="how-step-body">
+                  <h3>Download locally &amp; continue</h3>
+                  <p>
+                    Save verified results straight from browser memory, send the output into another tool in one
+                    click, or back up your saved presets as JSON.
+                  </p>
+                </div>
               </article>
             </div>
           </div>

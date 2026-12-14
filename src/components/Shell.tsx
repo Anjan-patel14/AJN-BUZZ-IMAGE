@@ -179,6 +179,74 @@ function MobileBottomNav() {
   );
 }
 
+const COOKIE_CONSENT_KEY = 'ajn_buzz_cookie_consent';
+
+function FooterCookieBar() {
+  const [choice, setChoice] = useState<'unset' | 'essential' | 'accepted'>('unset');
+
+  useEffect(() => {
+    const sync = () => {
+      try {
+        const stored = localStorage.getItem(COOKIE_CONSENT_KEY);
+        if (stored === 'accepted' || stored === 'essential') {
+          setChoice(stored);
+        } else {
+          setChoice('unset');
+        }
+      } catch {
+        setChoice('essential');
+      }
+    };
+    sync();
+    window.addEventListener('storage', sync);
+    window.addEventListener('ajn-buzz-cookie-consent-changed', sync);
+    return () => {
+      window.removeEventListener('storage', sync);
+      window.removeEventListener('ajn-buzz-cookie-consent-changed', sync);
+    };
+  }, []);
+
+  const updateChoice = (next: 'essential' | 'accepted') => {
+    try {
+      localStorage.setItem(COOKIE_CONSENT_KEY, next);
+      window.dispatchEvent(new Event('ajn-buzz-cookie-consent-changed'));
+      setChoice(next);
+    } catch {}
+  };
+
+  return (
+    <div className="footer-cookie-bar" role="region" aria-label="Cookie and local storage preferences">
+      <div className="footer-cookie-copy">
+        <strong>Cookies &amp; local storage:</strong>{' '}
+        <span>
+          Images process 100% locally in your browser; local storage saves presets &amp; favorites.
+        </span>{' '}
+        <Link href="/privacy" className="footer-cookie-link">
+          Privacy Policy
+        </Link>
+      </div>
+      <div className="footer-cookie-controls">
+        <button
+          type="button"
+          className={`footer-cookie-btn ${choice !== 'accepted' ? 'active' : ''}`}
+          aria-pressed={choice !== 'accepted'}
+          onClick={() => updateChoice('essential')}
+        >
+          Essential only
+        </button>
+        <button
+          type="button"
+          className={`footer-cookie-btn ${choice === 'accepted' ? 'active' : ''}`}
+          aria-pressed={choice === 'accepted'}
+          onClick={() => updateChoice('accepted')}
+        >
+          Allow optional ads
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function Footer() {
   return (
     <footer className="footer">
@@ -231,6 +299,7 @@ export function Footer() {
           <span className="small muted">© {new Date().getFullYear()} AJN BUZZ IMAGE</span>
         </div>
       </div>
+      <FooterCookieBar />
     </footer>
   );
 }

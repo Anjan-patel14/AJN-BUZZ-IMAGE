@@ -245,23 +245,137 @@ export function inspectJpegBinary(bytes: Uint8Array): {
   return { isJpeg: true, orientation, hasExifOrAppMeta, sofWidth, sofHeight };
 }
 
-function orientCanvasIfNeeded(
+export function sanitizeSvgMarkup(raw: string): string {
+  const input = (raw || '').trim();
+  if (!/<svg[\s>]/i.test(input)) {
+    throw new Error('Invalid SVG file: missing root <svg> element.');
+  }
+  const safe = input
+    .replace(/<!DOCTYPE[^>]*\[[\s\S]*?\]>/gi, '')
+    .replace(/<!ENTITY[\s\S]*?>/gi, '')
+    .replace(/<(script|iframe|object|embed|foreignObject|applet|audio|video)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|iframe|object|embed|foreignObject|applet|link|meta)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html|https?:)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html|https?:)[^']*')/gi,
+      ''
+    )
+    .replace(/url\(\s*['"]?\s*(?:javascript|vbscript|https?:)[^)]*\)/gi, 'none');
+
+  if (!/<svg[\s>]/i.test(safe)) {
+    throw new Error('SVG content could not be safely sanitized.');
+  }
+  return safe;
+}
+
+export function validateImageFile(file: File, maxMb = 30): { ok: true } | { ok: false; error: string } {
+  const name = file.name || 'image';
+  if (!file || file.size <= 0) {
+    return { ok: false, error: `"${name}" appears to be empty (0 bytes). Please select a valid image.` };
+  }
+  if (/\.hei[cf]$/i.test(name) || file.type === 'image/heic' || file.type === 'image/heif') {
+    return {
+      ok: false,
+      error: `"${name}" is in HEIC/HEIF format, which browsers cannot decode directly. Convert or export it as JPG, PNG, or WebP first.`,
+    };
+  }
+  const hasSupportedType = file.type.startsWith('image/');
+  const hasSupportedExt = /\.(jpe?g|png|webp|gif|svg|bmp|avif)$/i.test(name);
+  if (!hasSupportedType && !hasSupportedExt) {
+    return { ok: false, error: `"${name}" is not a supported image format. Use JPG, PNG, WebP, GIF, or SVG.` };
+  }
+  if (file.size > maxMb * 1024 * 1024) {
+    return { ok: false, error: `"${name}" exceeds the ${maxMb} MB browser memory safety limit.` };
+  }
+  return { ok: true };
+}
+
+export function validateExportResult(
+  result: ImageProcessResult | null | undefined
+): { ok: true } | { ok: false; error: string } {
+  if (!result || !(result.blob instanceof Blob) || result.blob.size <= 0) {
+    return { ok: false, error: 'Processed image output was empty. Please try again or choose another format.' };
+  }
+  if (!Number.isFinite(result.width) || !Number.isFinite(result.height) || result.width < 1 || result.height < 1) {
+    return { ok: false, error: 'Processed image dimensions are invalid.' };
+  }
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(result.type)) {
+    return { ok: false, error: 'Unsupported output image MIME type.' };
+  }
+  return { ok: true };
+}
+
+export function cleanupResources(
+  urls?: Array<string | null | undefined>,
+  canvases?: Array<HTMLCanvasElement | OffscreenCanvas | null | undefined>
+) {
+  if (urls) {
+    for (const url of urls) {
+      if (url && typeof URL !== 'undefined') {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {}
+      }
+    }
+  }
+  if (canvases) {
+    for (const c of canvases) {
+      releaseCanvas(c);
+    }
+  }
+}
+
+export function detectTransparency(source: CanvasImageSource, width: number, height: number): boolean {
+  if (typeof document === 'undefined' || width < 1 || height < 1) return false;
+  const maxSample = 96;
+  const scale = Math.min(1, maxSample / Math.max(width, height));
+  const sw = Math.max(1, Math.round(width * scale));
+  const sh = Math.max(1, Math.round(height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = sw;
+  canvas.height = sh;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    releaseCanvas(canvas);
+    return false;
+  }
+  try {
+    ctx.clearRect(0, 0, sw, sh);
+    ctx.drawImage(source, 0, 0, sw, sh);
+    const data = ctx.getImageData(0, 0, sw, sh).data;
+    for (let i = 3; i < data.length; i += 4) {
+      if ((data[i] ?? 255) < 250) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    releaseCanvas(canvas);
+  }
+}
+
+export async function detectFileTransparency(file: File): Promise<boolean> {
+  if (file.type === 'image/jpeg' || /\.jpe?g$/i.test(file.name)) return false;
+  const decoded = await decode(file);
+  try {
+    return detectTransparency(decoded.source, decoded.width, decoded.height);
+  } finally {
+    decoded.close();
+  }
+}
+
+export function applyExifOrientationToCanvas(
   rawSource: CanvasImageSource,
   rawW: number,
   rawH: number,
-  orientation: number,
-  sofW: number,
-  sofH: number
+  orientation: number
 ): BitmapLike | null {
   if (orientation <= 1 || orientation > 8) return null;
   const swapsAxes = orientation >= 5 && orientation <= 8;
-  if (swapsAxes && sofW > 0 && sofH > 0 && sofW !== sofH && rawW === sofH && rawH === sofW) {
-    return null;
-  }
-  if (!swapsAxes) return null;
-
-  const targetW = rawH;
-  const targetH = rawW;
+  const targetW = swapsAxes ? rawH : rawW;
+  const targetH = swapsAxes ? rawW : rawH;
   const safe = fitToSafeCanvas(targetW, targetH);
   const canvas = document.createElement('canvas');
   canvas.width = safe.width;
@@ -271,6 +385,15 @@ function orientCanvasIfNeeded(
 
   ctx.save();
   switch (orientation) {
+    case 2:
+      ctx.transform(-1, 0, 0, 1, safe.width, 0);
+      break;
+    case 3:
+      ctx.transform(-1, 0, 0, -1, safe.width, safe.height);
+      break;
+    case 4:
+      ctx.transform(1, 0, 0, -1, 0, safe.height);
+      break;
     case 5:
       ctx.transform(0, 1, 1, 0, 0, 0);
       break;
@@ -286,7 +409,7 @@ function orientCanvasIfNeeded(
     default:
       break;
   }
-  ctx.drawImage(rawSource, 0, 0, safe.height, safe.width);
+  ctx.drawImage(rawSource, 0, 0, swapsAxes ? safe.height : safe.width, swapsAxes ? safe.width : safe.height);
   ctx.restore();
 
   return {
@@ -297,13 +420,34 @@ function orientCanvasIfNeeded(
   };
 }
 
+function orientCanvasIfNeeded(
+  rawSource: CanvasImageSource,
+  rawW: number,
+  rawH: number,
+  orientation: number,
+  sofW: number,
+  sofH: number,
+  browserAutoOriented = true
+): BitmapLike | null {
+  if (orientation <= 1 || orientation > 8) return null;
+  const swapsAxes = orientation >= 5 && orientation <= 8;
+  if (browserAutoOriented) {
+    if (!swapsAxes) return null;
+    if (sofW > 0 && sofH > 0 && sofW !== sofH && rawW === sofH && rawH === sofW) {
+      return null;
+    }
+  }
+  return applyExifOrientationToCanvas(rawSource, rawW, rawH, orientation);
+}
+
 async function decode(file: File): Promise<BitmapLike> {
   const fileName = file.name || 'image';
-  if (/\.hei[cf]$/i.test(fileName) || file.type === 'image/heic' || file.type === 'image/heif') {
-    throw new Error(
-      `"${fileName}" is in HEIC/HEIF format, which browsers cannot decode directly. Please convert or export it as JPG, PNG, or WebP on your device first.`
-    );
+  const validation = validateImageFile(file);
+  if (!validation.ok) {
+    throw new Error(validation.error);
   }
+
+  const isSvg = /\.svg$/i.test(fileName) || file.type === 'image/svg+xml';
 
   let jpegMeta = { isJpeg: false, orientation: 1, hasExifOrAppMeta: false, sofWidth: 0, sofHeight: 0 };
   if (file.type === 'image/jpeg' || /\.jpe?g$/i.test(fileName)) {
@@ -313,7 +457,7 @@ async function decode(file: File): Promise<BitmapLike> {
     } catch {}
   }
 
-  if (typeof createImageBitmap === 'function' && !/\.svg$/i.test(fileName) && file.type !== 'image/svg+xml') {
+  if (typeof createImageBitmap === 'function' && !isSvg) {
     try {
       const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
       if (
@@ -336,7 +480,8 @@ async function decode(file: File): Promise<BitmapLike> {
         bitmap.height,
         jpegMeta.orientation,
         jpegMeta.sofWidth,
-        jpegMeta.sofHeight
+        jpegMeta.sofHeight,
+        true
       );
       if (manualOrient) {
         bitmap.close();
@@ -355,7 +500,14 @@ async function decode(file: File): Promise<BitmapLike> {
     }
   }
 
-  const url = URL.createObjectURL(file);
+  let decodeBlob: Blob = file;
+  if (isSvg) {
+    const rawSvg = await file.text();
+    const cleanSvg = sanitizeSvgMarkup(rawSvg);
+    decodeBlob = new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' });
+  }
+
+  const url = URL.createObjectURL(decodeBlob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const element = new Image();
@@ -372,6 +524,18 @@ async function decode(file: File): Promise<BitmapLike> {
     const height = img.naturalHeight || img.height || 600;
     if (width < 1 || height < 1 || width > MAX_DECODE_EDGE || height > MAX_DECODE_EDGE || width * height > MAX_DECODE_PIXELS) {
       throw new Error(`Source image dimensions (${width} × ${height} px) exceed the safe browser decode limit.`);
+    }
+    if (jpegMeta.isJpeg && jpegMeta.orientation > 1) {
+      const oriented = orientCanvasIfNeeded(
+        img,
+        width,
+        height,
+        jpegMeta.orientation,
+        jpegMeta.sofWidth,
+        jpegMeta.sofHeight,
+        true
+      );
+      if (oriented) return oriented;
     }
     const safe = fitToSafeCanvas(width, height);
     const canvas = makeCanvas(safe.width, safe.height);
