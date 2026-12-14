@@ -16,12 +16,15 @@ import {
   FileArchive,
   Grid,
   Lightbulb,
+  Maximize2,
+  PenTool,
   Play,
   RefreshCcw,
   RotateCcw,
   ScanFace,
   Scissors,
   Share2,
+  Sliders,
   Sparkles,
   Trash2,
   UploadCloud,
@@ -29,25 +32,31 @@ import {
   X,
 } from 'lucide-react';
 import {
+  applyBrushStrokesToCanvas,
   compressImage,
   detectSignatureInkBounds,
   imageDimensions,
   measureEdgeVariance,
+  physicalFromPixels,
   pixelsFromPhysical,
   processImage,
   releaseCanvas,
+  removeEdgeConnectedPaperBackground,
   type CompressionMode,
   type ImageOptions,
   type ImageProcessResult,
   type OutputFormat,
 } from '@/lib/image-engine';
 import type { ImageTool, PhysicalUnit } from '@/lib/image-tools';
-import { markRecentTool, savePreset } from '@/lib/tool-state';
+import { markRecentTool, savedPresets, savePreset } from '@/lib/tool-state';
+import { consumeHandoffFile } from '@/lib/workspace-handoff';
 import { CanvasStage } from './CanvasStage';
+import { FeedbackModal } from './FeedbackModal';
 import { SignaturePad } from './SignaturePad';
 import {
   computeA4GridLayout,
   DEFAULT_TRANSFORM,
+  drawTransformedImage,
   type BrushStroke,
   type CropBox,
   type StageTransform,
@@ -209,9 +218,12 @@ type SourceTelemetry = {
 
 function baseOptions(tool: ImageTool): ImageOptions {
   return {
-    quality: 0.9,
+    quality: tool.workflow === 'quality-check' ? 0.82 : 0.9,
     format:
-      tool.workflow === 'photo-preset' || tool.workflow === 'dpi' || tool.workflow === 'to-jpg'
+      tool.workflow === 'photo-preset' ||
+      tool.workflow === 'dpi' ||
+      tool.workflow === 'to-jpg' ||
+      tool.workflow === 'quality-check'
         ? 'image/jpeg'
         : tool.category === 'Signature' || tool.workflow === 'jpg-to-png'
         ? 'image/png'
@@ -223,7 +235,10 @@ function baseOptions(tool: ImageTool): ImageOptions {
     recolorInk: false,
     inkColor: '#0f172a',
     transparentBackground: true,
-    autoTrim: tool.workflow === 'signature-maker' || tool.workflow === 'signature-remove-bg',
+    autoTrim:
+      tool.workflow === 'signature-maker' ||
+      tool.workflow === 'signature-remove-bg' ||
+      tool.workflow === 'signature-png',
     useCustomSize: false,
     brushStrokes: [],
     text: tool.workflow === 'text-overlay' ? 'Sample Text' : undefined,
@@ -240,14 +255,28 @@ function baseOptions(tool: ImageTool): ImageOptions {
     height: tool.workflow === 'signature-maker' ? 200 : 630,
     unit: tool.defaultUnit || tool.preset?.unit || (tool.workflow === 'signature-maker' ? 'px' : 'cm'),
     physicalWidth:
-      tool.preset?.width || (tool.defaultUnit === 'mm' ? 35 : tool.category === 'Signature' ? 5 : 3.5),
+      tool.preset?.width ||
+      (tool.defaultUnit === 'mm'
+        ? 35
+        : tool.defaultUnit === 'in'
+        ? 2
+        : tool.category === 'Signature'
+        ? 5
+        : 3.5),
     physicalHeight:
-      tool.preset?.height || (tool.defaultUnit === 'mm' ? 45 : tool.category === 'Signature' ? 2 : 4.5),
+      tool.preset?.height ||
+      (tool.defaultUnit === 'mm'
+        ? 45
+        : tool.defaultUnit === 'in'
+        ? 2
+        : tool.category === 'Signature'
+        ? 2
+        : 4.5),
     dpi: tool.preset?.dpi || 300,
     ratioWidth: 1,
     ratioHeight: 1,
     anchorX: 0.5,
-    anchorY: 0.42,
+    anchorY: tool.workflow === 'photo-preset' ? 0.42 : 0.5,
     zoom: 1,
     replaceBackground: false,
     trimMargin: 12,
@@ -292,14 +321,16 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
   const [working, setWorking] = useState(false);
   const [previewWorking, setPreviewWorking] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [livePreview, setLivePreview] = useState(
-    !['compress', 'compress-target'].includes(tool.workflow)
-  );
+  const [livePreview, setLivePreview] = useState(true);
+  const [liveResult, setLiveResult] = useState<ProcessedItem | null>(null);
   const [lockAspect, setLockAspect] = useState(
     !['resize-physical', 'photo-size'].includes(tool.workflow)
   );
   const [ratio, setRatio] = useState(1);
   const [isDragging, setIsDragging] = useState(false);
+  const [isWindowDragging, setIsWindowDragging] = useState(false);
+  const [draggedFileCount, setDraggedFileCount] = useState(0);
+  const [dropAccepted, setDropAccepted] = useState(false);
   const [options, setOptions] = useState<ImageOptions>(() => baseOptions(tool));
   const [compressMode, setCompressMode] = useState<CompressionMode>(
     tool.workflow === 'compress' ? 'auto' : 'target'
@@ -312,8 +343,10 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
 
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
   const [padCanvasSource, setPadCanvasSource] = useState<HTMLCanvasElement | null>(null);
+  const [padClearTrigger, setPadClearTrigger] = useState(0);
   const [isPadActive, setIsPadActive] = useState(false);
   const [processedSigCanvas, setProcessedSigCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [processedPhotoCanvas, setProcessedPhotoCanvas] = useState<HTMLCanvasElement | null>(null);
   const [edgeVarianceInfo, setEdgeVarianceInfo] = useState<{ variance: number; highVariance: boolean } | null>(null);
 
   const [stageTransform, setStageTransform] = useState<StageTransform>(() => ({
@@ -322,6 +355,13 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
   }));
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [mobileControlTab, setMobileControlTab] = useState<'options' | 'info'>('options');
+  const [passportStep, setPassportStep] = useState<'size' | 'look' | 'print'>('size');
+  const [passportCustomSize, setPassportCustomSize] = useState(false);
+  const [showA4Modal, setShowA4Modal] = useState(false);
+  const [sigInputMode, setSigInputMode] = useState<'draw' | 'upload'>('draw');
+  const [confirmClearSig, setConfirmClearSig] = useState(false);
+  const [sigBackdrop, setSigBackdrop] = useState<'checker' | 'white' | 'dark'>('checker');
+  const [showCompressAdvanced, setShowCompressAdvanced] = useState(tool.workflow === 'signature-compress');
 
   const isInteractiveStageTool = [
     'photo-preset',
@@ -341,7 +381,11 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
 
   const inputRef = useRef<HTMLInputElement>(null);
   const a4PreviewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const a4ModalCanvasRef = useRef<HTMLCanvasElement>(null);
+  const handoffCheckedRef = useRef(false);
   const dragDepth = useRef(0);
+  const windowDragDepth = useRef(0);
+  const dropPulseTimerRef = useRef<number | null>(null);
   const previewRun = useRef(0);
   const runSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -352,8 +396,8 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
   const configuredBatch = Number(process.env.NEXT_PUBLIC_IMAGE_BATCH_LIMIT || 20);
   const singleRun = [
     'compress',
-    'compress-target',
-    'signature-compress',
+    'compress-to-kb',
+    'signature-size-reducer',
     'signature-maker',
     'passport-photo-maker',
     'id-photo-maker',
@@ -378,7 +422,42 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
 
   useEffect(() => {
     markRecentTool(tool.id);
+    if (typeof window === 'undefined') return;
+    const presetId = new URLSearchParams(window.location.search).get('preset');
+    if (!presetId) return;
+    const found = savedPresets().find(item => item.id === presetId && item.tool === tool.id);
+    if (!found || !found.options) return;
+    const presetOpts = found.options as Partial<ImageOptions>;
+    setOptions(current => ({ ...current, ...presetOpts }));
+    if (presetOpts.stageTransform) {
+      setStageTransform(presetOpts.stageTransform);
+    } else if (typeof presetOpts.angle === 'number' || presetOpts.flip) {
+      setStageTransform(prev => ({
+        ...prev,
+        rotation: typeof presetOpts.angle === 'number' ? presetOpts.angle : prev.rotation,
+        flipX: presetOpts.flip === 'horizontal',
+      }));
+    }
+    setMessage(`Loaded saved preset "${found.name}".`);
   }, [tool.id]);
+
+  // Consume single-file handoff from the homepage Unified Image Studio if present
+  useEffect(() => {
+    if (handoffCheckedRef.current) return;
+    handoffCheckedRef.current = true;
+    let active = true;
+    void consumeHandoffFile().then(file => {
+      if (!active || !file) return;
+      if (tool.workflow === 'signature-maker') setSigInputMode('upload');
+      void choose([file]).then(() => {
+        if (active) setMessage(`Loaded "${file.name}" from the studio workspace.`);
+      });
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const syncOnline = () => setIsOffline(typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -403,22 +482,30 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     img.onload = () => {
       if (!active) return;
       setLoadedImage(img);
+      const natW = img.naturalWidth || img.width || 800;
+      const natH = img.naturalHeight || img.height || 600;
       if (photoPreset) {
-        const info = measureEdgeVariance(
-          img,
-          img.naturalWidth || img.width || 800,
-          img.naturalHeight || img.height || 600
-        );
+        const info = measureEdgeVariance(img, natW, natH);
         setEdgeVarianceInfo(info);
+      }
+      if (tool.workflow === 'signature-trim') {
+        const autoBox = detectSignatureInkBounds(img, natW, natH, 42, 12);
+        setOptions(current => ({
+          ...current,
+          cropX: autoBox.x,
+          cropY: autoBox.y,
+          cropWidth: autoBox.width,
+          cropHeight: autoBox.height,
+        }));
       }
     };
     img.src = sourceUrl;
     return () => {
       active = false;
     };
-  }, [sourceUrl, photoPreset]);
+  }, [sourceUrl, photoPreset, tool.workflow]);
 
-  // Live processed canvas for signature-remove-bg and signature-png so user sees real-time threshold, softness, recolor, and brush strokes on checkerboard
+  // Live processed canvas for signature-remove-bg and signature-png so user sees real-time threshold, softness, recolor, and true pixel-restoring brush strokes on checkerboard
   useEffect(() => {
     if (!isSignatureBgTool || !loadedImage) {
       setProcessedSigCanvas(prev => {
@@ -442,96 +529,56 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     if (!ctx) return;
 
     ctx.drawImage(loadedImage, 0, 0, w, h);
-    const imgData = ctx.getImageData(0, 0, w, h);
-    const d = imgData.data;
+    removeEdgeConnectedPaperBackground(
+      ctx,
+      w,
+      h,
+      options.amount ?? 42,
+      undefined,
+      options.softness ?? 28,
+      true
+    );
 
-    // Sample perimeter background color
-    let bgR = 255, bgG = 255, bgB = 255;
-    const samples: Array<[number, number, number]> = [];
-    for (let i = 0; i < 16; i++) {
-      const x = Math.round((i / 15) * (w - 1));
-      const idx = x * 4;
-      if (d[idx + 3]! > 16) samples.push([d[idx]!, d[idx + 1]!, d[idx + 2]!]);
-    }
-    if (samples.length > 0) {
-      const mid = Math.floor(samples.length / 2);
-      bgR = samples.map(s => s[0]).sort((a, b) => a - b)[mid]!;
-      bgG = samples.map(s => s[1]).sort((a, b) => a - b)[mid]!;
-      bgB = samples.map(s => s[2]).sort((a, b) => a - b)[mid]!;
-    }
-
-    const tol = Math.max(5, Math.min(220, options.amount ?? 42)) * 1.45;
-    const soft = Math.max(0, Math.min(100, options.softness ?? 28));
-    const softDist = tol * (1 + soft / 110);
-
-    let recolorRgb: [number, number, number] | null = null;
     if (options.recolorInk && options.inkColor) {
       const hex = options.inkColor.replace('#', '').trim();
       const num = Number.parseInt(hex.padEnd(6, '0').slice(0, 6), 16);
       if (Number.isFinite(num)) {
-        recolorRgb = [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+        const r = (num >> 16) & 255;
+        const g = (num >> 8) & 255;
+        const b = num & 255;
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3]! > 0) {
+            d[i] = r;
+            d[i + 1] = g;
+            d[i + 2] = b;
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
       }
     }
 
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3]! <= 12) {
-        d[i + 3] = 0;
-        continue;
-      }
-      const dist = Math.hypot(d[i]! - bgR, d[i + 1]! - bgG, d[i + 2]! - bgB);
-      if (dist <= tol) {
-        d[i + 3] = 0;
-      } else if (soft > 0 && dist < softDist) {
-        const ratio = Math.max(0.1, Math.min(0.95, (dist - tol * 0.55) / Math.max(1, softDist - tol * 0.55)));
-        d[i + 3] = Math.round(d[i + 3]! * ratio);
-      }
-      if (d[i + 3]! > 0 && recolorRgb) {
-        d[i] = recolorRgb[0];
-        d[i + 1] = recolorRgb[1];
-        d[i + 2] = recolorRgb[2];
-      }
-    }
-    ctx.putImageData(imgData, 0, 0);
-
-    // Apply brush strokes scaled to proxy canvas
     const strokes = options.brushStrokes || [];
-    for (const stroke of strokes) {
-      if (!stroke.points.length) continue;
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = Math.max(2, stroke.size * scale);
-      if (stroke.mode === 'erase') {
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.strokeStyle = 'rgba(0,0,0,1)';
-        ctx.fillStyle = 'rgba(0,0,0,1)';
-      } else {
-        ctx.globalCompositeOperation = 'source-over';
-        const color = options.recolorInk && options.inkColor ? options.inkColor : '#0f172a';
-        ctx.strokeStyle = color;
-        ctx.fillStyle = color;
-      }
-      if (stroke.points.length === 1) {
-        ctx.beginPath();
-        ctx.arc(stroke.points[0]!.x * scale, stroke.points[0]!.y * scale, (stroke.size * scale) / 2, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.beginPath();
-        ctx.moveTo(stroke.points[0]!.x * scale, stroke.points[0]!.y * scale);
-        for (let i = 1; i < stroke.points.length; i++) {
-          ctx.lineTo(stroke.points[i]!.x * scale, stroke.points[i]!.y * scale);
-        }
-        ctx.stroke();
-      }
-      ctx.restore();
+    if (strokes.length > 0) {
+      applyBrushStrokesToCanvas(
+        ctx,
+        loadedImage,
+        w,
+        h,
+        strokes,
+        options.recolorInk ? options.inkColor : undefined,
+        w / Math.max(1, srcW),
+        h / Math.max(1, srcH)
+      );
     }
 
-      setProcessedSigCanvas(prev => {
-        if (prev && prev !== canvas) {
-          window.setTimeout(() => releaseCanvas(prev), 200);
-        }
-        return canvas;
-      });
+    setProcessedSigCanvas(prev => {
+      if (prev && prev !== canvas) {
+        window.setTimeout(() => releaseCanvas(prev), 200);
+      }
+      return canvas;
+    });
   }, [
     isSignatureBgTool,
     loadedImage,
@@ -540,6 +587,54 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     options.recolorInk,
     options.inkColor,
     options.brushStrokes,
+  ]);
+
+  // Live background replacement canvas for passport / ID photo presets so stage & A4 preview update in real time
+  useEffect(() => {
+    if (!photoPreset || !loadedImage || !options.replaceBackground) {
+      setProcessedPhotoCanvas(prev => {
+        if (prev) releaseCanvas(prev);
+        return null;
+      });
+      return;
+    }
+    const srcW = loadedImage.naturalWidth || loadedImage.width || 800;
+    const srcH = loadedImage.naturalHeight || loadedImage.height || 600;
+    const maxEdge = 1000;
+    const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.drawImage(loadedImage, 0, 0, w, h);
+    removeEdgeConnectedPaperBackground(
+      ctx,
+      w,
+      h,
+      options.amount ?? 38,
+      options.backgroundColor || '#ffffff',
+      options.softness ?? 28,
+      false
+    );
+
+    setProcessedPhotoCanvas(prev => {
+      if (prev && prev !== canvas) {
+        window.setTimeout(() => releaseCanvas(prev), 200);
+      }
+      return canvas;
+    });
+  }, [
+    photoPreset,
+    loadedImage,
+    options.replaceBackground,
+    options.amount,
+    options.backgroundColor,
+    options.softness,
   ]);
 
   useEffect(() => {
@@ -556,23 +651,71 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     return () => vv.removeEventListener('resize', handleResize);
   }, []);
 
-  const handleStageTransformChange = useCallback((next: StageTransform) => {
-    setStageTransform(next);
-    setOptions(prev => ({
-      ...prev,
-      zoom: next.scale,
-      angle: next.rotation,
-      flip: next.flipX ? 'horizontal' : 'none',
-      anchorX: 0.5 - next.x,
-      anchorY: 0.42 - next.y,
-      stageTransform: next,
-    }));
+  const handleStageTransformChange = useCallback(
+    (next: StageTransform) => {
+      setStageTransform(next);
+      setOptions(prev => ({
+        ...prev,
+        zoom: next.scale,
+        angle: next.rotation,
+        flip: next.flipX ? 'horizontal' : prev.flip === 'vertical' ? 'vertical' : 'none',
+        anchorX: Math.max(0, Math.min(1, 0.5 - next.x)),
+        anchorY: Math.max(0, Math.min(1, (photoPreset ? 0.42 : 0.5) - next.y)),
+        stageTransform: next,
+      }));
+    },
+    [photoPreset]
+  );
+
+  useEffect(() => {
+    const resetWindowDrag = () => {
+      windowDragDepth.current = 0;
+      dragDepth.current = 0;
+      setIsWindowDragging(false);
+      setIsDragging(false);
+      setDraggedFileCount(0);
+    };
+    const onWindowDragEnter = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      windowDragDepth.current += 1;
+      setIsWindowDragging(true);
+      const count = e.dataTransfer.items?.length || e.dataTransfer.files?.length || 1;
+      setDraggedFileCount(count);
+    };
+    const onWindowDragOver = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+    };
+    const onWindowDragLeave = () => {
+      windowDragDepth.current = Math.max(0, windowDragDepth.current - 1);
+      if (windowDragDepth.current === 0) resetWindowDrag();
+    };
+    const onWindowDrop = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+      resetWindowDrag();
+    };
+    window.addEventListener('dragenter', onWindowDragEnter);
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('dragleave', onWindowDragLeave);
+    window.addEventListener('drop', onWindowDrop);
+    window.addEventListener('dragend', resetWindowDrag);
+    window.addEventListener('blur', resetWindowDrag);
+    return () => {
+      window.removeEventListener('dragenter', onWindowDragEnter);
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('dragleave', onWindowDragLeave);
+      window.removeEventListener('drop', onWindowDrop);
+      window.removeEventListener('dragend', resetWindowDrag);
+      window.removeEventListener('blur', resetWindowDrag);
+      if (dropPulseTimerRef.current) window.clearTimeout(dropPulseTimerRef.current);
+    };
   }, []);
 
   useEffect(
     () => () => {
       abortRef.current?.abort();
       if (padBlobTimerRef.current) window.clearTimeout(padBlobTimerRef.current);
+      if (dropPulseTimerRef.current) window.clearTimeout(dropPulseTimerRef.current);
       objectUrls.current.forEach(url => URL.revokeObjectURL(url));
       objectUrls.current.clear();
     },
@@ -613,6 +756,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
       return '';
     });
     setPreviewMeta(null);
+    setLiveResult(null);
     setBatchBlob(null);
     setResults(current => {
       current.forEach(item => revokeObjectUrl(item.url));
@@ -625,6 +769,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     setFiles([]);
     setSourceMeta(null);
     setPadCanvasSource(null);
+    setPadClearTrigger(t => t + 1);
     setIsPadActive(false);
     setEdgeVarianceInfo(null);
     setShowOriginalPreview(false);
@@ -762,60 +907,99 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     options.a4SpacingMm,
   ]);
 
-  // Draw live A4 sheet miniature layout preview when a4Sheet is enabled
+  // Draw live A4 sheet miniature layout preview (and full-size A4 inspection modal when open)
   useEffect(() => {
-    if (!photoPreset || !options.a4Sheet || !a4Layout || !a4PreviewCanvasRef.current) return;
-    const canvas = a4PreviewCanvasRef.current;
-    const previewW = 210;
-    const previewH = 297;
-    canvas.width = previewW;
-    canvas.height = previewH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!photoPreset || !options.a4Sheet || !a4Layout) return;
 
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, previewW, previewH);
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(0.5, 0.5, previewW - 1, previewH - 1);
+    const renderA4Canvas = (canvas: HTMLCanvasElement | null, previewW: number, previewH: number) => {
+      if (!canvas) return;
+      canvas.width = previewW;
+      canvas.height = previewH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-    const scaleX = previewW / Math.max(1, a4Layout.sheetW);
-    const scaleY = previewH / Math.max(1, a4Layout.sheetH);
-
-    // Draw printable margin guide
-    const mX = a4Layout.marginPx * scaleX;
-    const mY = a4Layout.marginPx * scaleY;
-    ctx.save();
-    ctx.setLineDash([3, 3]);
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.strokeRect(mX, mY, previewW - mX * 2, previewH - mY * 2);
-    ctx.restore();
-
-    for (const tile of a4Layout.tiles) {
-      const tx = tile.x * scaleX;
-      const ty = tile.y * scaleY;
-      const tw = tile.width * scaleX;
-      const th = tile.height * scaleY;
-
-      // Cut guide outside tile
-      ctx.strokeStyle = '#cbd5e1';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, previewW, previewH);
+      ctx.strokeStyle = '#94a3b8';
       ctx.lineWidth = 1;
-      ctx.strokeRect(tx - 0.5, ty - 0.5, tw + 1, th + 1);
+      ctx.strokeRect(0.5, 0.5, previewW - 1, previewH - 1);
 
-      // Tile fill
-      ctx.fillStyle = options.backgroundColor || '#dbeafe';
-      ctx.fillRect(tx, ty, tw, th);
+      const scaleX = previewW / Math.max(1, a4Layout.sheetW);
+      const scaleY = previewH / Math.max(1, a4Layout.sheetH);
 
-      if (loadedImage) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(tx, ty, tw, th);
-        ctx.clip();
-        ctx.drawImage(loadedImage, tx, ty, tw, th);
-        ctx.restore();
+      const mX = a4Layout.marginPx * scaleX;
+      const mY = a4Layout.marginPx * scaleY;
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.strokeRect(mX, mY, previewW - mX * 2, previewH - mY * 2);
+      ctx.restore();
+
+      const a4TileSrc = processedPhotoCanvas || loadedImage;
+      const a4SrcW =
+        a4TileSrc instanceof HTMLCanvasElement
+          ? a4TileSrc.width
+          : a4TileSrc?.naturalWidth || a4TileSrc?.width || 1;
+      const a4SrcH =
+        a4TileSrc instanceof HTMLCanvasElement
+          ? a4TileSrc.height
+          : a4TileSrc?.naturalHeight || a4TileSrc?.height || 1;
+      const photoFilter =
+        (options.brightness ?? 100) !== 100 || (options.contrast ?? 100) !== 100
+          ? `brightness(${options.brightness ?? 100}%) contrast(${options.contrast ?? 100}%)`
+          : 'none';
+
+      for (const tile of a4Layout.tiles) {
+        const tx = tile.x * scaleX;
+        const ty = tile.y * scaleY;
+        const tw = tile.width * scaleX;
+        const th = tile.height * scaleY;
+
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = previewW > 300 ? 1.2 : 0.8;
+        ctx.strokeRect(tx - 0.5, ty - 0.5, tw + 1, th + 1);
+
+        ctx.fillStyle = options.backgroundColor || '#dbeafe';
+        ctx.fillRect(tx, ty, tw, th);
+
+        if (a4TileSrc) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(tx, ty, tw, th);
+          ctx.clip();
+          ctx.translate(tx, ty);
+          ctx.filter = photoFilter;
+          drawTransformedImage(
+            ctx,
+            a4TileSrc,
+            { width: a4SrcW, height: a4SrcH },
+            { width: tw, height: th },
+            stageTransform,
+            'cover'
+          );
+          ctx.filter = 'none';
+          ctx.restore();
+        }
       }
+    };
+
+    renderA4Canvas(a4PreviewCanvasRef.current, 210, 297);
+    if (showA4Modal) {
+      renderA4Canvas(a4ModalCanvasRef.current, 420, 594);
     }
-  }, [photoPreset, options.a4Sheet, options.backgroundColor, a4Layout, loadedImage]);
+  }, [
+    photoPreset,
+    options.a4Sheet,
+    options.backgroundColor,
+    options.brightness,
+    options.contrast,
+    a4Layout,
+    loadedImage,
+    processedPhotoCanvas,
+    stageTransform,
+    showA4Modal,
+    passportStep,
+  ]);
 
   const proTip = useMemo(() => getProTip(tool), [tool]);
 
@@ -955,6 +1139,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           'convert',
           'to-jpg',
           'jpg-to-png',
+          'quality-check',
           'signature-maker',
           'signature-trim',
           'signature-remove-bg',
@@ -974,7 +1159,10 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           brushStrokes: [],
           ...(nextFormat ? { format: nextFormat } : {}),
           ...(tool.workflow === 'resize-px' ? { width: dimensions.width, height: dimensions.height } : {}),
-          ...(tool.workflow === 'crop' || tool.workflow === 'signature-trim'
+          ...(tool.workflow === 'crop'
+            ? { cropX: 0, cropY: 0, cropWidth: dimensions.width, cropHeight: dimensions.height }
+            : {}),
+          ...(tool.workflow === 'signature-trim'
             ? { cropX: 0, cropY: 0, cropWidth: dimensions.width, cropHeight: dimensions.height }
             : {}),
           ...(tool.workflow === 'text-overlay'
@@ -998,16 +1186,31 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     setFiles(valid);
   }
 
-  // Debounced (~250 ms) live preview for lightweight adjustments and signature-size-reducer estimated KB
+  const workingRef = useRef(working);
+  workingRef.current = working;
+
+  // Clear stale exported results whenever settings change so real-time preview and instant downloads always reflect current controls
+  useEffect(() => {
+    if (workingRef.current) return;
+    setBatchBlob(null);
+    setResults(current => {
+      if (!current.length) return current;
+      current.forEach(item => revokeObjectUrl(item.url));
+      return [];
+    });
+  }, [options, compressMode, targetValue, targetUnit, compressOutput, stageTransform, revokeObjectUrl]);
+
+  // Real-time debounced (~180 ms) processing across all 30 tools so preview, KB telemetry, and instant export stay live
   useEffect(() => {
     if (!livePreview || working || !files[0]) return;
+    const activeFile = files[0]!;
     const runId = ++previewRun.current;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void (async () => {
         setPreviewWorking(true);
         try {
-          const processed = await processOne(files[0]!, controller.signal, undefined, true);
+          const processed = await processOne(activeFile, controller.signal, undefined, true);
           if (runId !== previewRun.current || controller.signal.aborted) return;
           const nextUrl = makeObjectUrl(processed.blob);
           setPreviewUrl(current => {
@@ -1020,18 +1223,26 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
             size: processed.blob.size,
             type: processed.type,
           });
+          const ext = outputExt(processed.type);
+          const name = `${safeName(activeFile.name)}-${tool.id}.${ext}`;
+          setLiveResult({
+            ...processed,
+            name,
+            url: nextUrl,
+            originalSize: activeFile.size,
+          });
         } catch {
           // Ignore transient preview errors while typing
         } finally {
           if (runId === previewRun.current) setPreviewWorking(false);
         }
       })();
-    }, 250);
+    }, 180);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [files, livePreview, processOne, working, revokeObjectUrl]);
+  }, [files, livePreview, processOne, working, revokeObjectUrl, tool.id]);
 
   async function run() {
     if (working) return;
@@ -1229,6 +1440,40 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     }));
   }
 
+  function handleUnitChange(nextUnit: PhysicalUnit) {
+    setOptions(current => {
+      const prevUnit: PhysicalUnit = current.unit || tool.defaultUnit || tool.preset?.unit || 'cm';
+      if (prevUnit === nextUnit) return current;
+      const dpi = Number(current.dpi || 300);
+      if (tool.workflow === 'signature-maker') {
+        const curPxW =
+          prevUnit === 'px'
+            ? Number(current.width || 600)
+            : pixelsFromPhysical(Number(current.physicalWidth || 5), prevUnit, dpi);
+        const curPxH =
+          prevUnit === 'px'
+            ? Number(current.height || 200)
+            : pixelsFromPhysical(Number(current.physicalHeight || 2), prevUnit, dpi);
+        return {
+          ...current,
+          unit: nextUnit,
+          width: Math.max(16, Math.round(curPxW)),
+          height: Math.max(16, Math.round(curPxH)),
+          physicalWidth: physicalFromPixels(curPxW, nextUnit, dpi),
+          physicalHeight: physicalFromPixels(curPxH, nextUnit, dpi),
+        };
+      }
+      const curPxW = pixelsFromPhysical(Number(current.physicalWidth || 3.5), prevUnit, dpi);
+      const curPxH = pixelsFromPhysical(Number(current.physicalHeight || 4.5), prevUnit, dpi);
+      return {
+        ...current,
+        unit: nextUnit,
+        physicalWidth: physicalFromPixels(curPxW, nextUnit, dpi),
+        physicalHeight: physicalFromPixels(curPxH, nextUnit, dpi),
+      };
+    });
+  }
+
   const handleAutoTrimSignature = useCallback(() => {
     const src = loadedImage || padCanvasSource;
     if (!src) return;
@@ -1362,6 +1607,8 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     dragDepth.current += 1;
     if (event.dataTransfer?.types?.includes('Files')) {
       setIsDragging(true);
+      const count = event.dataTransfer.items?.length || event.dataTransfer.files?.length || 1;
+      setDraggedFileCount(count);
     }
   }
 
@@ -1387,22 +1634,68 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
     event.preventDefault();
     event.stopPropagation();
     dragDepth.current = 0;
+    windowDragDepth.current = 0;
     setIsDragging(false);
+    setIsWindowDragging(false);
+    setDraggedFileCount(0);
     const droppedFiles = extractDroppedFiles(event.dataTransfer);
     if (droppedFiles.length > 0) {
+      setDropAccepted(true);
+      if (dropPulseTimerRef.current) window.clearTimeout(dropPulseTimerRef.current);
+      dropPulseTimerRef.current = window.setTimeout(() => setDropAccepted(false), 320);
       void choose(droppedFiles);
     }
   }
 
   const firstResult = results[0];
+  const canUseLiveExport =
+    !firstResult &&
+    Boolean(liveResult) &&
+    files.length === 1 &&
+    !(photoPreset && (options.a4Sheet || Number(options.targetKb || 0) > 0));
+  const activeExportResult = firstResult || (canUseLiveExport ? liveResult : null);
   const activeResultUrl = firstResult?.url || previewUrl;
-  const savings = firstResult
-    ? Math.round((1 - firstResult.blob.size / Math.max(1, firstResult.originalSize)) * 100)
+  const savings = activeExportResult
+    ? Math.round((1 - activeExportResult.blob.size / Math.max(1, activeExportResult.originalSize)) * 100)
     : null;
+  const isCompressTool = ['compress', 'compress-target', 'signature-compress'].includes(tool.workflow);
+  const memoryAdvisory =
+    sourceMeta && (Number(sourceMeta.megapixels) > 12 || sourceMeta.size > 10 * 1024 * 1024);
+
+  const compressInsights = useMemo(() => {
+    if (!isCompressTool || !activeExportResult || !sourceMeta) return null;
+    const isTargetMode = tool.workflow !== 'compress' || compressMode === 'target';
+    const downscaled =
+      activeExportResult.width < sourceMeta.width || activeExportResult.height < sourceMeta.height;
+    const sizeRatio = activeExportResult.blob.size / Math.max(1, sourceMeta.size);
+    const outIsPng = activeExportResult.type === 'image/png';
+    const targetMissed = isTargetMode && activeExportResult.targetReached === false;
+    const heavyLoss = targetMissed || (downscaled && sizeRatio < 0.22) || sizeRatio < 0.08;
+    const moderateLoss = !heavyLoss && (downscaled || sizeRatio < 0.35);
+
+    return {
+      isTargetMode,
+      downscaled,
+      outIsPng,
+      targetMissed,
+      level: heavyLoss ? ('heavy' as const) : moderateLoss ? ('balanced' as const) : ('high' as const),
+      label: heavyLoss
+        ? 'Heavy compression — inspect Before / After'
+        : moderateLoss
+        ? 'Balanced visual quality'
+        : 'High visual clarity retained',
+      detail: targetMissed
+        ? `Could not reach ${targetValue} ${targetUnit} without unacceptable quality degradation. Closest achievable is ${formatBytes(activeExportResult.blob.size)}${outIsPng ? ' — PNG is lossless; switch to WebP or JPG for smaller files.' : '.'}`
+        : downscaled
+        ? `Resized from ${sourceMeta.width}×${sourceMeta.height} to ${activeExportResult.width}×${activeExportResult.height} px to stay safely within ${targetValue} ${targetUnit}.`
+        : isTargetMode
+        ? `Reached ${formatBytes(activeExportResult.blob.size)} at full ${activeExportResult.width}×${activeExportResult.height} px resolution.`
+        : `Reduced by ${Math.max(0, savings ?? 0)}% while preserving original ${activeExportResult.width}×${activeExportResult.height} px dimensions.`,
+    };
+  }, [isCompressTool, activeExportResult, sourceMeta, tool.workflow, compressMode, targetValue, targetUnit, savings]);
+
   const actionLabel =
-    tool.workflow === 'compress' ||
-    tool.workflow === 'compress-target' ||
-    tool.workflow === 'signature-compress'
+    isCompressTool
       ? 'Compress'
       : tool.workflow === 'convert' || tool.workflow === 'to-jpg' || tool.workflow === 'jpg-to-png'
       ? 'Convert'
@@ -1410,6 +1703,8 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
       ? 'Set DPI'
       : tool.workflow === 'dimension-check' || tool.workflow === 'quality-check'
       ? 'Analyze & Export'
+      : photoPreset && options.a4Sheet
+      ? 'Generate A4 Sheet'
       : 'Process';
   const showQuality =
     !['signature-maker', 'signature-trim', 'signature-remove-bg', 'signature-png', 'dpi'].includes(
@@ -1420,6 +1715,8 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
   const activeStageSource: CanvasImageSource | null =
     isSignatureBgTool && processedSigCanvas
       ? processedSigCanvas
+      : photoPreset && options.replaceBackground && processedPhotoCanvas
+      ? processedPhotoCanvas
       : tool.workflow === 'signature-maker' && isPadActive && padCanvasSource
       ? padCanvasSource
       : loadedImage;
@@ -1427,6 +1724,8 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
   const activeStageSourceW =
     isSignatureBgTool && processedSigCanvas
       ? processedSigCanvas.width
+      : photoPreset && options.replaceBackground && processedPhotoCanvas
+      ? processedPhotoCanvas.width
       : tool.workflow === 'signature-maker' && isPadActive && padCanvasSource
       ? padCanvasSource.width
       : sourceMeta?.width || loadedImage?.naturalWidth || 800;
@@ -1434,9 +1733,74 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
   const activeStageSourceH =
     isSignatureBgTool && processedSigCanvas
       ? processedSigCanvas.height
+      : photoPreset && options.replaceBackground && processedPhotoCanvas
+      ? processedPhotoCanvas.height
       : tool.workflow === 'signature-maker' && isPadActive && padCanvasSource
       ? padCanvasSource.height
       : sourceMeta?.height || loadedImage?.naturalHeight || 600;
+
+  const stageCanvasFilter = useMemo(() => {
+    if (tool.workflow === 'photo-editor') {
+      const b = options.brightness ?? 100;
+      const c = options.contrast ?? 100;
+      const s = options.saturation ?? 100;
+      const blur = options.blur ?? 0;
+      if (b !== 100 || c !== 100 || s !== 100 || blur !== 0) {
+        return `brightness(${b}%) contrast(${c}%) saturate(${s}%) blur(${blur}px)`;
+      }
+      return undefined;
+    }
+    if (photoPreset) {
+      const b = options.brightness ?? 100;
+      const c = options.contrast ?? 100;
+      if (b !== 100 || c !== 100) {
+        return `brightness(${b}%) contrast(${c}%)`;
+      }
+    }
+    return undefined;
+  }, [tool.workflow, photoPreset, options.brightness, options.contrast, options.saturation, options.blur]);
+
+  const stageTextOverlay = useMemo(() => {
+    if (tool.workflow !== 'text-overlay') return undefined;
+    return {
+      text: options.text || 'Sample Text',
+      fontSize: options.fontSize ?? 48,
+      color: options.color || '#ffffff',
+      opacity: options.opacity ?? 0.85,
+      position: options.position || 'center',
+    };
+  }, [tool.workflow, options.text, options.fontSize, options.color, options.opacity, options.position]);
+
+  const stageAspectRatio = useMemo(() => {
+    if (photoPreset) return calculatedPixels.width / Math.max(1, calculatedPixels.height);
+    if (tool.workflow === 'aspect-crop') return (options.ratioWidth || 1) / Math.max(1, options.ratioHeight || 1);
+    if (tool.workflow === 'signature-maker') {
+      return options.useCustomSize ? calculatedPixels.width / Math.max(1, calculatedPixels.height) : 3;
+    }
+    if (tool.workflow === 'signature-resize' || physicalWorkflow) {
+      return calculatedPixels.width / Math.max(1, calculatedPixels.height);
+    }
+    if (tool.workflow === 'rotate') {
+      const deg = ((stageTransform.rotation % 360) + 360) % 360;
+      const rad = (deg * Math.PI) / 180;
+      const rotW = activeStageSourceW * Math.abs(Math.cos(rad)) + activeStageSourceH * Math.abs(Math.sin(rad));
+      const rotH = activeStageSourceW * Math.abs(Math.sin(rad)) + activeStageSourceH * Math.abs(Math.cos(rad));
+      return rotW / Math.max(1, rotH);
+    }
+    return activeStageSourceW / Math.max(1, activeStageSourceH);
+  }, [
+    photoPreset,
+    calculatedPixels.width,
+    calculatedPixels.height,
+    tool.workflow,
+    options.ratioWidth,
+    options.ratioHeight,
+    options.useCustomSize,
+    physicalWorkflow,
+    stageTransform.rotation,
+    activeStageSourceW,
+    activeStageSourceH,
+  ]);
 
   const activeCropBox: CropBox = {
     x: options.cropX ?? 0,
@@ -1467,8 +1831,77 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           </div>
         ) : null}
 
+        {memoryAdvisory ? (
+          <div className="notice warning memory-advisory" role="status">
+            <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>
+              Large image detected ({sourceMeta?.megapixels} MP · {sourceMeta ? formatBytes(sourceMeta.size) : ''}).
+              To prevent mobile browser crashes, processing is safely capped at 16.7 MP — JPG or WebP output is recommended.
+            </span>
+          </div>
+        ) : null}
+
         {tool.workflow === 'signature-maker' ? (
-          <SignaturePad onSignatureChange={handleSignaturePadChange} />
+          <div className="sig-mode-switcher" role="tablist" aria-label="Signature input method">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sigInputMode === 'draw'}
+              className={`sig-mode-btn ${sigInputMode === 'draw' ? 'active' : ''}`}
+              onClick={() => setSigInputMode('draw')}
+            >
+              <PenTool size={15} /> Draw Signature
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sigInputMode === 'upload'}
+              className={`sig-mode-btn ${sigInputMode === 'upload' ? 'active' : ''}`}
+              onClick={() => setSigInputMode('upload')}
+            >
+              <UploadCloud size={15} /> Upload Scanned Photo
+            </button>
+          </div>
+        ) : null}
+
+        {tool.workflow === 'signature-maker' && sigInputMode === 'draw' ? (
+          <div className="sig-pad-wrapper">
+            <SignaturePad onSignatureChange={handleSignaturePadChange} clearTrigger={padClearTrigger} />
+            {isPadActive ? (
+              <div className="sig-clear-guard">
+                {!confirmClearSig ? (
+                  <button
+                    type="button"
+                    className="btn compact"
+                    onClick={() => setConfirmClearSig(true)}
+                  >
+                    <Trash2 size={14} /> Reset drawn signature
+                  </button>
+                ) : (
+                  <div className="sig-clear-confirm" role="alert">
+                    <span>Clear your current drawing?</span>
+                    <button
+                      type="button"
+                      className="btn compact danger-solid"
+                      onClick={() => {
+                        setConfirmClearSig(false);
+                        clearSelection();
+                      }}
+                    >
+                      Yes, clear
+                    </button>
+                    <button
+                      type="button"
+                      className="btn compact"
+                      onClick={() => setConfirmClearSig(false)}
+                    >
+                      Keep it
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
         ) : null}
 
         {/* Compact file bar once loaded, or full dropzone if empty */}
@@ -1487,7 +1920,10 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
               <button
                 type="button"
                 className="btn compact"
-                onClick={() => inputRef.current?.click()}
+                onClick={() => {
+                  if (tool.workflow === 'signature-maker') setSigInputMode('upload');
+                  inputRef.current?.click();
+                }}
                 title="Change image file"
               >
                 Change image
@@ -1512,13 +1948,16 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
               onChange={event => {
                 const chosen = Array.from(event.currentTarget.files || []);
                 event.currentTarget.value = '';
+                if (tool.workflow === 'signature-maker') setSigInputMode('upload');
                 void choose(chosen);
               }}
             />
           </div>
-        ) : (
+        ) : tool.workflow !== 'signature-maker' || sigInputMode === 'upload' ? (
           <div
-            className={`dropzone ${isDragging ? 'drag-active' : ''}`}
+            className={`dropzone ${isDragging ? 'drag-active' : ''} ${
+              isWindowDragging && !isDragging ? 'window-dragging' : ''
+            } ${dropAccepted ? 'drop-accepted' : ''}`}
             role="button"
             tabIndex={0}
             onClick={() => inputRef.current?.click()}
@@ -1533,18 +1972,33 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
           >
-            <UploadCloud size={28} />
+            <div className="dropzone-corners" aria-hidden="true">
+              <span className="corner-tl" />
+              <span className="corner-tr" />
+              <span className="corner-bl" />
+              <span className="corner-br" />
+            </div>
+            <div className="dropzone-icon-wrap">
+              <UploadCloud size={26} />
+            </div>
             <div>
               <b>
                 {isDragging
-                  ? 'Drop image here to upload'
+                  ? draggedFileCount > 1 && !singleRun
+                    ? `Release to upload ${Math.min(draggedFileCount, runLimit)} images`
+                    : 'Release to upload image'
+                  : isWindowDragging
+                  ? 'Drop image into this zone'
                   : tool.workflow === 'signature-maker'
-                  ? 'Or drag & drop an existing signature image'
+                  ? 'Drag & drop a scanned signature photo, or click to upload'
                   : 'Drag & drop image here, or click to choose'}
               </b>
               <span>
-                JPG, PNG, WebP, GIF or SVG · up to {maxMb} MB
-                {!singleRun ? ` · up to ${runLimit} files` : ''}
+                {isDragging
+                  ? 'Instant local browser processing · Files never leave your device'
+                  : `JPG, PNG, WebP, GIF or SVG · up to ${maxMb} MB${
+                      !singleRun ? ` · up to ${runLimit} files` : ''
+                    }`}
               </span>
             </div>
             <input
@@ -1561,7 +2015,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
               }}
             />
           </div>
-        )}
+        ) : null}
 
         <div className="preview-toolbar">
           <div>
@@ -1609,6 +2063,35 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
                 <ScanFace size={14} /> Visual aid guides
               </button>
             ) : null}
+            {(isSignatureBgTool || tool.workflow === 'signature-maker' || tool.workflow === 'signature-trim') &&
+            activeStageSource ? (
+              <div className="backdrop-switcher" role="group" aria-label="Preview backdrop inspector">
+                <button
+                  type="button"
+                  className={sigBackdrop === 'checker' ? 'active' : ''}
+                  onClick={() => setSigBackdrop('checker')}
+                  title="Inspect transparency on checkerboard"
+                >
+                  Checker
+                </button>
+                <button
+                  type="button"
+                  className={sigBackdrop === 'white' ? 'active' : ''}
+                  onClick={() => setSigBackdrop('white')}
+                  title="Inspect on white paper"
+                >
+                  White
+                </button>
+                <button
+                  type="button"
+                  className={sigBackdrop === 'dark' ? 'active' : ''}
+                  onClick={() => setSigBackdrop('dark')}
+                  title="Inspect on dark background to spot faint halo edges"
+                >
+                  Dark
+                </button>
+              </div>
+            ) : null}
             <label className="preview-toggle">
               <input
                 type="checkbox"
@@ -1620,40 +2103,29 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           </div>
         </div>
 
-        {/* Interactive CanvasStage for photo-preset, signature tools, crop, and resize */}
+        {/* Interactive CanvasStage for photo-preset, signature tools, crop, rotate, photo-editor, text-overlay, and resize */}
         {isInteractiveStageTool && activeStageSource && !splitCompare && !showOriginalPreview ? (
           <CanvasStage
             imageSource={activeStageSource}
             sourceWidth={activeStageSourceW}
             sourceHeight={activeStageSourceH}
-            aspectRatio={
-              photoPreset
-                ? calculatedPixels.width / Math.max(1, calculatedPixels.height)
-                : tool.workflow === 'aspect-crop'
-                ? (options.ratioWidth || 1) / (options.ratioHeight || 1)
-                : tool.workflow === 'signature-maker'
-                ? options.useCustomSize
-                  ? calculatedPixels.width / Math.max(1, calculatedPixels.height)
-                  : 3
-                : tool.workflow === 'signature-resize' || physicalWorkflow
-                ? calculatedPixels.width / Math.max(1, calculatedPixels.height)
-                : activeStageSourceW / Math.max(1, activeStageSourceH)
-            }
+            aspectRatio={stageAspectRatio}
             fitMode={photoPreset || tool.workflow === 'aspect-crop' ? 'cover' : 'fit'}
             transform={stageTransform}
             onChange={handleStageTransformChange}
-            showGuides={photoPreset ? showFaceGuide : true}
+            showGuides={photoPreset ? showFaceGuide : tool.workflow !== 'photo-editor' && tool.workflow !== 'text-overlay'}
             guideType={photoPreset ? 'face' : tool.workflow === 'signature-trim' || tool.workflow === 'crop' ? 'none' : 'grid'}
             backgroundColor={
-              tool.workflow === 'signature-maker' && options.transparentBackground === false
-                ? '#ffffff'
+              isSignatureBgTool || tool.workflow === 'signature-maker' || tool.workflow === 'signature-trim'
+                ? sigBackdrop === 'dark'
+                  ? '#0f172a'
+                  : '#ffffff'
                 : options.backgroundColor || '#ffffff'
             }
             checkerboard={
-              (tool.workflow === 'signature-maker' && options.transparentBackground !== false) ||
-              tool.workflow === 'signature-trim' ||
-              tool.workflow === 'signature-remove-bg' ||
-              tool.workflow === 'signature-png'
+              (isSignatureBgTool || tool.workflow === 'signature-maker' || tool.workflow === 'signature-trim')
+                ? sigBackdrop === 'checker' && !(tool.workflow === 'signature-maker' && options.transparentBackground === false)
+                : false
             }
             cropMode={tool.workflow === 'signature-trim' || tool.workflow === 'crop'}
             cropBox={activeCropBox}
@@ -1673,17 +2145,36 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
             onBrushStrokesChange={(strokes: BrushStroke[]) =>
               setOptions(c => ({ ...c, brushStrokes: strokes }))
             }
+            brushLogicalSize={
+              isSignatureBgTool && loadedImage
+                ? {
+                    width: loadedImage.naturalWidth || loadedImage.width || activeStageSourceW,
+                    height: loadedImage.naturalHeight || loadedImage.height || activeStageSourceH,
+                  }
+                : undefined
+            }
+            flipY={tool.workflow === 'rotate' && options.flip === 'vertical'}
+            canvasFilter={stageCanvasFilter}
+            textOverlay={stageTextOverlay}
             ariaLabel={`Interactive stage for ${tool.name}`}
             onReset={resetSettings}
           />
         ) : (
           <div
-            className={`preview-stage ${isDragging ? 'drag-active' : ''}`}
+            className={`preview-stage ${isDragging ? 'drag-active' : ''} ${
+              isWindowDragging && !isDragging ? 'window-dragging' : ''
+            } ${dropAccepted ? 'drop-accepted' : ''}`}
             onDragEnter={handleDragEnter}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
           >
+            <div className="dropzone-corners" aria-hidden="true">
+              <span className="corner-tl" />
+              <span className="corner-tr" />
+              <span className="corner-bl" />
+              <span className="corner-br" />
+            </div>
             {sourceUrl ? (
               splitCompare && activeResultUrl ? (
                 <div className="before-after-container">
@@ -1731,15 +2222,25 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
                 onClick={() => inputRef.current?.click()}
                 style={{ cursor: 'pointer' }}
               >
-                <UploadCloud size={34} />
+                <div className="dropzone-icon-wrap large">
+                  <UploadCloud size={30} />
+                </div>
                 <b>
                   {isDragging
-                    ? 'Drop image file now'
+                    ? draggedFileCount > 1 && !singleRun
+                      ? `Release to load ${Math.min(draggedFileCount, runLimit)} images`
+                      : 'Release to open image'
+                    : isWindowDragging
+                    ? 'Drop image here'
                     : tool.workflow === 'signature-maker'
                     ? 'Draw on the pad above or upload a signature'
                     : 'Drag & drop or choose an image'}
                 </b>
-                <span>Preview and instant dimensions appear here immediately.</span>
+                <span>
+                  {isDragging
+                    ? 'Ready for instant local processing'
+                    : 'Preview and instant dimensions appear here immediately.'}
+                </span>
               </div>
             )}
           </div>
@@ -1751,8 +2252,9 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           </small>
         ) : null}
 
-        {/* LiveCroppedPreview for signature-upload-crop */}
-        {tool.workflow === 'signature-trim' && previewUrl ? (
+        {/* Live cropped/trimmed output thumbnail for crop, signature-upload-crop, and signature-maker */}
+        {(tool.workflow === 'signature-trim' || tool.workflow === 'crop' || tool.workflow === 'signature-maker') &&
+        previewUrl ? (
           <div
             style={{
               marginTop: 10,
@@ -1768,7 +2270,13 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
             }}
           >
             <div>
-              <span className="eyebrow">Live Cropped Signature Preview</span>
+              <span className="eyebrow">
+                {tool.workflow === 'crop'
+                  ? 'Live Cropped Output Preview'
+                  : tool.workflow === 'signature-maker'
+                  ? 'Live Exported Signature Preview'
+                  : 'Live Cropped Signature Preview'}
+              </span>
               <div style={{ fontSize: 12, color: '#334155', fontWeight: 600 }}>
                 {previewMeta ? `${previewMeta.width} × ${previewMeta.height} px · ~${formatBytes(previewMeta.size)}` : ''}
               </div>
@@ -1776,7 +2284,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={previewUrl}
-              alt="Live cropped signature preview"
+              alt="Live cropped output preview"
               style={{
                 maxHeight: 54,
                 maxWidth: 220,
@@ -1860,9 +2368,23 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
             </div>
             {previewMeta ? (
               <div>
-                <span>Live estimated size</span>
+                <span>Live output</span>
                 <b className="positive">
-                  {previewMeta.width} × {previewMeta.height} px · ~{formatBytes(previewMeta.size)}
+                  {previewMeta.width} × {previewMeta.height} px · {formatBytes(previewMeta.size)}
+                  {savings !== null ? ` (${savings >= 0 ? `${savings}% smaller` : `${Math.abs(savings)}% larger`})` : ''}
+                </b>
+              </div>
+            ) : null}
+            {liveResult &&
+            ['compress', 'compress-target', 'signature-compress'].includes(tool.workflow) ? (
+              <div>
+                <span>Live target</span>
+                <b className={liveResult.targetReached ? 'positive' : 'target-miss'}>
+                  {liveResult.targetReached === undefined
+                    ? 'Automatic'
+                    : liveResult.targetReached
+                    ? 'Reached'
+                    : 'Closest achievable'}
                 </b>
               </div>
             ) : null}
@@ -1964,6 +2486,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           </button>
         </div>
 
+        <div className={mobileControlTab === 'info' ? 'mobile-tab-hidden' : ''}>
         {tool.workflow === 'compress' ? (
           <div className="compress-controls">
             <div className="field">
@@ -2078,21 +2601,78 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           </>
         ) : null}
 
-        {['compress', 'compress-target', 'signature-compress'].includes(tool.workflow) ? (
-          <div className="field">
-            <label htmlFor={`compress-format-${tool.id}`}>Output format</label>
-            <select
-              id={`compress-format-${tool.id}`}
-              aria-label="Output format"
-              value={compressOutput}
-              onChange={event => setCompressOutput(event.target.value as CompressOutput)}
-            >
-              <option value="keep">Keep original format</option>
-              <option value="image/jpeg">JPG</option>
-              <option value="image/webp">WebP</option>
-              <option value="image/png">PNG</option>
-            </select>
-          </div>
+        {isCompressTool ? (
+          <>
+            {compressInsights ? (
+              <div className={`quality-impact-card level-${compressInsights.level}`} role="status">
+                <div className="quality-impact-head">
+                  <strong>{compressInsights.label}</strong>
+                  {sourceUrl && activeResultUrl ? (
+                    <button
+                      type="button"
+                      className="btn compact"
+                      onClick={() => {
+                        setShowOriginalPreview(false);
+                        setSplitCompare(v => !v);
+                      }}
+                    >
+                      <Columns2 size={13} /> {splitCompare ? 'Exit Compare' : 'Compare'}
+                    </button>
+                  ) : null}
+                </div>
+                <p>{compressInsights.detail}</p>
+                {(compressInsights.targetMissed || (compressInsights.outIsPng && compressInsights.isTargetMode)) ? (
+                  <div className="quality-quick-fix">
+                    <button
+                      type="button"
+                      className="btn compact primary"
+                      onClick={() => setCompressOutput('image/webp')}
+                    >
+                      Switch to WebP (smallest)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn compact"
+                      onClick={() => setCompressOutput('image/jpeg')}
+                    >
+                      Switch to JPG
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="advanced-toggle-wrap">
+              <button
+                type="button"
+                className="advanced-toggle-btn"
+                aria-expanded={showCompressAdvanced}
+                onClick={() => setShowCompressAdvanced(v => !v)}
+              >
+                <Sliders size={14} />
+                <span>Output format &amp; advanced options</span>
+                <small>{compressOutput === 'keep' ? 'Original format' : outputExt(compressOutput).toUpperCase()}</small>
+              </button>
+              {showCompressAdvanced ? (
+                <div className="advanced-toggle-body">
+                  <div className="field">
+                    <label htmlFor={`compress-format-${tool.id}`}>Output format</label>
+                    <select
+                      id={`compress-format-${tool.id}`}
+                      aria-label="Output format"
+                      value={compressOutput}
+                      onChange={event => setCompressOutput(event.target.value as CompressOutput)}
+                    >
+                      <option value="keep">Keep original format</option>
+                      <option value="image/jpeg">JPG (best for photos &amp; portals)</option>
+                      <option value="image/webp">WebP (smallest file size)</option>
+                      <option value="image/png">PNG (lossless transparency)</option>
+                    </select>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </>
         ) : null}
 
         {tool.workflow === 'resize-px' ? (
@@ -2202,9 +2782,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
                   id={`phys-unit-${tool.id}`}
                   aria-label="Measurement unit"
                   value={options.unit || 'cm'}
-                  onChange={event =>
-                    setOptions(current => ({ ...current, unit: event.target.value as PhysicalUnit }))
-                  }
+                  onChange={event => handleUnitChange(event.target.value as PhysicalUnit)}
                 >
                   <option value="px">Pixels</option>
                   <option value="cm">CM</option>
@@ -2347,275 +2925,376 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
                 <option value="5:4">5:4</option>
               </select>
             </div>
-            {rangeField('zoom', 'Zoom level', 0.25, 2.5, 0.05)}
-            {rangeField('anchorX', 'Horizontal position', 0, 1, 0.05)}
-            {rangeField('anchorY', 'Vertical position', 0, 1, 0.05)}
+            <div className="field">
+              <div className="label-row">
+                <label htmlFor={`range-${tool.id}-zoom`}>Zoom level</label>
+                <span>{Number(stageTransform.scale).toFixed(2)}×</span>
+              </div>
+              <input
+                id={`range-${tool.id}-zoom`}
+                aria-label="Zoom level"
+                type="range"
+                min={0.25}
+                max={2.5}
+                step={0.05}
+                value={stageTransform.scale}
+                onChange={event => {
+                  const scale = Number(event.target.value);
+                  handleStageTransformChange({ ...stageTransform, scale });
+                }}
+              />
+            </div>
+            <div className="field">
+              <div className="label-row">
+                <label htmlFor={`range-${tool.id}-anchorX`}>Horizontal position</label>
+                <span>{Math.round((options.anchorX ?? 0.5) * 100)}%</span>
+              </div>
+              <input
+                id={`range-${tool.id}-anchorX`}
+                aria-label="Horizontal position"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={options.anchorX ?? 0.5}
+                onChange={event => {
+                  const ax = Number(event.target.value);
+                  handleStageTransformChange({ ...stageTransform, x: 0.5 - ax });
+                }}
+              />
+            </div>
+            <div className="field">
+              <div className="label-row">
+                <label htmlFor={`range-${tool.id}-anchorY`}>Vertical position</label>
+                <span>{Math.round((options.anchorY ?? 0.5) * 100)}%</span>
+              </div>
+              <input
+                id={`range-${tool.id}-anchorY`}
+                aria-label="Vertical position"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={options.anchorY ?? 0.5}
+                onChange={event => {
+                  const ay = Number(event.target.value);
+                  handleStageTransformChange({ ...stageTransform, y: 0.5 - ay });
+                }}
+              />
+            </div>
           </>
         ) : null}
 
         {photoPreset ? (
           <>
-            <div className="field">
-              <label>Physical size preset &amp; dimensions</label>
-              {dedicatedPreset ? (
-                <div className="locked-format">
-                  <Check size={16} />
-                  <span>
-                    {tool.preset?.width} × {tool.preset?.height} {tool.preset?.unit}
-                  </span>
-                </div>
-              ) : (
-                <>
-                  <div className="target-preset-row" style={{ marginBottom: '8px' }}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setOptions(c => ({ ...c, physicalWidth: 35, physicalHeight: 45, unit: 'mm' }))
-                      }
-                    >
-                      35×45 mm
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setOptions(c => ({ ...c, physicalWidth: 2, physicalHeight: 2, unit: 'in' }))
-                      }
-                    >
-                      2×2 in
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setOptions(c => ({ ...c, physicalWidth: 3.5, physicalHeight: 4.5, unit: 'cm' }))
-                      }
-                    >
-                      3.5×4.5 cm
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setOptions(c => ({ ...c, physicalWidth: 25, physicalHeight: 35, unit: 'mm' }))
-                      }
-                    >
-                      25×35 mm
-                    </button>
-                  </div>
-                  <div className="row">
-                    {numberField('physicalWidth', 'Width', 0.1, 500, 0.1)}
-                    {numberField('physicalHeight', 'Height', 0.1, 500, 0.1)}
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`preset-unit-${tool.id}`}>Measurement unit</label>
-                    <select
-                      id={`preset-unit-${tool.id}`}
-                      aria-label="Measurement unit"
-                      value={options.unit || tool.preset?.unit || 'mm'}
-                      onChange={event =>
-                        setOptions(current => ({ ...current, unit: event.target.value as PhysicalUnit }))
-                      }
-                    >
-                      <option value="mm">MM</option>
-                      <option value="cm">CM</option>
-                      <option value="in">Inches</option>
-                      <option value="px">Pixels</option>
-                    </select>
-                  </div>
-                </>
-              )}
-            </div>
-            {numberField('dpi', 'DPI (Print & Portal Density)', 72, 1200, 1)}
-            <div className="calculated-size">
-              <span>Single photo output</span>
-              <b>
-                {calculatedPixels.width} × {calculatedPixels.height} px · {physicalReadout.wMm} × {physicalReadout.hMm} mm
-              </b>
-            </div>
-
-            {numberField('targetKb', 'Target KB (0 = none)', 0, 2048, 5)}
-            <div className="target-preset-row" style={{ marginBottom: '8px' }}>
-              <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 0 }))}>
-                No limit
-              </button>
-              <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 20 }))}>
-                20 KB
-              </button>
-              <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 50 }))}>
-                50 KB
-              </button>
-              <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 100 }))}>
-                100 KB
-              </button>
-              <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 200 }))}>
-                200 KB
-              </button>
-            </div>
-
-            {rangeField('brightness', 'Brightness (%)', 50, 150, 1)}
-            {rangeField('contrast', 'Contrast (%)', 50, 150, 1)}
-
-            <div className="field">
-              <label htmlFor={`bg-color-${tool.id}`}>Background / Padding colour</label>
-              <div className="target-preset-row" style={{ marginBottom: '6px' }}>
-                {PHOTO_BG_PRESETS.map(p => (
-                  <button
-                    key={p.hex}
-                    type="button"
-                    onClick={() => setOptions(c => ({ ...c, backgroundColor: p.hex }))}
-                    style={{
-                      borderColor: (options.backgroundColor || '#ffffff').toLowerCase() === p.hex ? '#1769e8' : undefined,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                    }}
-                  >
-                    <span
-                      style={{
-                        width: 12,
-                        height: 12,
-                        borderRadius: '50%',
-                        background: p.hex,
-                        border: '1px solid #94a3b8',
-                        display: 'inline-block',
-                      }}
-                    />
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-              <input
-                id={`bg-color-${tool.id}`}
-                aria-label="Background colour"
-                type="color"
-                value={options.backgroundColor || '#ffffff'}
-                onChange={event => setOptions(current => ({ ...current, backgroundColor: event.target.value }))}
-              />
-            </div>
-
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={Boolean(options.replaceBackground)}
-                onChange={event =>
-                  setOptions(current => ({ ...current, replaceBackground: event.target.checked }))
-                }
-              />
-              Replace plain edge-connected background (plain backgrounds only)
-            </label>
-            {edgeVarianceInfo?.highVariance ? (
-              <div
-                className="notice warning"
-                role="alert"
-                style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 4, marginBottom: 8 }}
+            <div className="passport-step-tabs" role="tablist" aria-label="Passport workflow steps">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={passportStep === 'size'}
+                className={passportStep === 'size' ? 'active' : ''}
+                onClick={() => setPassportStep('size')}
               >
-                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>
-                  High edge variance ({edgeVarianceInfo.variance}) detected on this photo&apos;s border. Background fill works cleanly on plain, evenly lit walls only.
-                </span>
-              </div>
-            ) : null}
-            {options.replaceBackground ? (
+                1. Size
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={passportStep === 'look'}
+                className={passportStep === 'look' ? 'active' : ''}
+                onClick={() => setPassportStep('look')}
+              >
+                2. Backdrop
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={passportStep === 'print'}
+                className={passportStep === 'print' ? 'active' : ''}
+                onClick={() => setPassportStep('print')}
+              >
+                3. Print &amp; KB
+              </button>
+            </div>
+
+            {passportStep === 'size' ? (
               <>
-                {rangeField('amount', 'Background tolerance', 5, 220, 1)}
-                <small className="muted">
-                  Plain backgrounds only: works best when photographed against a solid, evenly lit wall.
-                </small>
+                <div className="field">
+                  <div className="label-row">
+                    <label>Physical photo dimensions</label>
+                    {!dedicatedPreset ? (
+                      <div className="size-mode-toggle" role="group" aria-label="Preset or custom size">
+                        <button
+                          type="button"
+                          className={!passportCustomSize ? 'active' : ''}
+                          onClick={() => setPassportCustomSize(false)}
+                        >
+                          Presets
+                        </button>
+                        <button
+                          type="button"
+                          className={passportCustomSize ? 'active' : ''}
+                          onClick={() => setPassportCustomSize(true)}
+                        >
+                          Custom
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                  {dedicatedPreset ? (
+                    <div className="locked-format">
+                      <Check size={16} />
+                      <span>
+                        {tool.preset?.width} × {tool.preset?.height} {tool.preset?.unit}
+                      </span>
+                    </div>
+                  ) : !passportCustomSize ? (
+                    <div className="target-preset-row" style={{ marginBottom: '6px' }}>
+                      {(tool.id === 'id-photo-maker'
+                        ? [
+                            { label: '25×35 mm (ID)', w: 25, h: 35, u: 'mm' as PhysicalUnit },
+                            { label: '30×40 mm (Badge)', w: 30, h: 40, u: 'mm' as PhysicalUnit },
+                            { label: '35×45 mm (Std)', w: 35, h: 45, u: 'mm' as PhysicalUnit },
+                            { label: '50×70 mm (Card)', w: 50, h: 70, u: 'mm' as PhysicalUnit },
+                          ]
+                        : [
+                            { label: '35×45 mm (India/UK/EU)', w: 35, h: 45, u: 'mm' as PhysicalUnit },
+                            { label: '2×2 in (US Visa)', w: 2, h: 2, u: 'in' as PhysicalUnit },
+                            { label: '3.5×4.5 cm', w: 3.5, h: 4.5, u: 'cm' as PhysicalUnit },
+                            { label: '25×35 mm (Stamp)', w: 25, h: 35, u: 'mm' as PhysicalUnit },
+                          ]
+                      ).map(p => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          className={
+                            options.physicalWidth === p.w && options.physicalHeight === p.h && options.unit === p.u
+                              ? 'active-preset'
+                              : ''
+                          }
+                          onClick={() =>
+                            setOptions(c => ({ ...c, physicalWidth: p.w, physicalHeight: p.h, unit: p.u }))
+                          }
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="row">
+                        {numberField('physicalWidth', 'Width', 0.1, 500, 0.1)}
+                        {numberField('physicalHeight', 'Height', 0.1, 500, 0.1)}
+                      </div>
+                      <div className="field">
+                        <label htmlFor={`preset-unit-${tool.id}`}>Measurement unit</label>
+                        <select
+                          id={`preset-unit-${tool.id}`}
+                          aria-label="Measurement unit"
+                          value={options.unit || tool.preset?.unit || 'mm'}
+                          onChange={event => handleUnitChange(event.target.value as PhysicalUnit)}
+                        >
+                          <option value="mm">MM</option>
+                          <option value="cm">CM</option>
+                          <option value="in">Inches</option>
+                          <option value="px">Pixels</option>
+                        </select>
+                      </div>
+                    </>
+                  )}
+                </div>
+                {numberField('dpi', 'DPI (Print & Portal Density)', 72, 1200, 1)}
+                <div className="calculated-size">
+                  <span>Single photo output</span>
+                  <b>
+                    {calculatedPixels.width} × {calculatedPixels.height} px · {physicalReadout.wMm} × {physicalReadout.hMm} mm
+                  </b>
+                </div>
               </>
             ) : null}
 
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={Boolean(options.a4Sheet)}
-                onChange={event => setOptions(current => ({ ...current, a4Sheet: event.target.checked }))}
-              />
-              Generate printable A4 photo sheet (with outside cut guides)
-            </label>
-            {options.a4Sheet ? (
+            {passportStep === 'look' ? (
               <>
+                {rangeField('brightness', 'Brightness (%)', 50, 150, 1)}
+                {rangeField('contrast', 'Contrast (%)', 50, 150, 1)}
+
                 <div className="field">
-                  <div className="label-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <label htmlFor={`a4-count-${tool.id}`}>Photos on sheet</label>
-                    {a4Layout && a4Layout.maxFit > 0 ? (
+                  <label htmlFor={`bg-color-${tool.id}`}>Background / Padding colour</label>
+                  <div className="target-preset-row" style={{ marginBottom: '6px' }}>
+                    {PHOTO_BG_PRESETS.map(p => (
                       <button
+                        key={p.hex}
                         type="button"
-                        className="btn compact"
-                        onClick={() => setOptions(current => ({ ...current, a4Count: 0 }))}
-                        title={`Set count to maximum printable fit (${a4Layout.maxFit} photos)`}
+                        onClick={() => setOptions(c => ({ ...c, backgroundColor: p.hex }))}
+                        style={{
+                          borderColor: (options.backgroundColor || '#ffffff').toLowerCase() === p.hex ? '#1769e8' : undefined,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
                       >
-                        <Grid size={13} /> Max fit ({a4Layout.maxFit})
+                        <span
+                          style={{
+                            width: 12,
+                            height: 12,
+                            borderRadius: '50%',
+                            background: p.hex,
+                            border: '1px solid #94a3b8',
+                            display: 'inline-block',
+                          }}
+                        />
+                        {p.label}
                       </button>
-                    ) : null}
+                    ))}
                   </div>
-                  <select
-                    id={`a4-count-${tool.id}`}
-                    aria-label="Photos on sheet"
-                    value={options.a4Count ?? 8}
-                    onChange={event => setOptions(current => ({ ...current, a4Count: Number(event.target.value) }))}
-                  >
-                    <option value="4">4 photos</option>
-                    <option value="6">6 photos</option>
-                    <option value="8">8 photos</option>
-                    <option value="12">12 photos</option>
-                    <option value="16">16 photos</option>
-                    <option value="24">24 photos</option>
-                    <option value="30">30 photos</option>
-                    <option value="36">36 photos</option>
-                    <option value="0">Max fit ({a4Layout?.maxFit || 'auto'} photos)</option>
-                  </select>
-                </div>
-                <div className="row">
-                  {numberField('a4MarginMm', 'Margin (mm)', 2, 30, 1)}
-                  {numberField('a4SpacingMm', 'Gap / Spacing (mm)', 1, 20, 1)}
+                  <input
+                    id={`bg-color-${tool.id}`}
+                    aria-label="Background colour"
+                    type="color"
+                    value={options.backgroundColor || '#ffffff'}
+                    onChange={event => setOptions(current => ({ ...current, backgroundColor: event.target.value }))}
+                  />
                 </div>
 
-                {/* Live A4 Sheet Grid Preview */}
-                {a4Layout ? (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(options.replaceBackground)}
+                    onChange={event =>
+                      setOptions(current => ({ ...current, replaceBackground: event.target.checked }))
+                    }
+                  />
+                  Replace plain background (evenly lit solid walls only)
+                </label>
+                {edgeVarianceInfo?.highVariance ? (
                   <div
-                    style={{
-                      display: 'flex',
-                      gap: 12,
-                      alignItems: 'center',
-                      padding: 10,
-                      borderRadius: 10,
-                      border: '1px solid #e2e8f0',
-                      background: '#f8fafc',
-                      marginBottom: 8,
-                    }}
+                    className="notice warning"
+                    role="alert"
+                    style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 4, marginBottom: 8 }}
                   >
-                    <canvas
-                      ref={a4PreviewCanvasRef}
-                      aria-label="Live A4 sheet grid preview"
-                      style={{
-                        width: 70,
-                        height: 99,
-                        borderRadius: 4,
-                        boxShadow: '0 1px 4px rgba(15,23,42,0.12)',
-                        flexShrink: 0,
-                        background: '#ffffff',
-                      }}
-                    />
-                    <div style={{ fontSize: 12, lineHeight: 1.45, color: '#334155' }}>
-                      <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: 2 }}>
-                        A4 Sheet Live Layout ({a4Layout.placed} photos)
-                      </div>
-                      <div>
-                        Grid: <b>{a4Layout.cols} × {a4Layout.rows}</b> (Max fit: {a4Layout.maxFit})
-                      </div>
-                      <div>
-                        Margin: <b>{options.a4MarginMm ?? 10} mm</b> · Gap: <b>{options.a4SpacingMm ?? 4} mm</b>
-                      </div>
-                      <div style={{ color: !a4Layout.hasOverlap && a4Layout.withinBounds ? '#15803d' : '#b91c1c', fontWeight: 600 }}>
-                        {!a4Layout.hasOverlap && a4Layout.withinBounds
-                          ? '✓ No tile overlap · Cut guides outside photo edges'
-                          : '⚠ Adjust photo size or margins to fit A4 sheet'}
-                      </div>
-                    </div>
+                    <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>
+                      Textured/busy border detected (edge variance {edgeVarianceInfo.variance}). Local edge-fill works cleanly only on plain, evenly lit walls — complex backgrounds are not AI-segmented.
+                    </span>
                   </div>
+                ) : null}
+                {options.replaceBackground ? (
+                  <>
+                    {rangeField('amount', 'Background tolerance', 5, 220, 1)}
+                    <small className="muted">
+                      Tip: Keep tolerance moderate so hair and clothing edges remain crisp.
+                    </small>
+                  </>
                 ) : null}
               </>
             ) : null}
-            <small className="muted">
-              Presets are editable. Always verify the official photo specifications of your specific application portal before submission.
+
+            {passportStep === 'print' ? (
+              <>
+                {numberField('targetKb', 'Target KB limit (0 = no cap)', 0, 2048, 5)}
+                <div className="target-preset-row" style={{ marginBottom: '8px' }}>
+                  <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 0 }))}>
+                    No limit
+                  </button>
+                  <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 20 }))}>
+                    20 KB
+                  </button>
+                  <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 50 }))}>
+                    50 KB
+                  </button>
+                  <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 100 }))}>
+                    100 KB
+                  </button>
+                  <button type="button" onClick={() => setOptions(c => ({ ...c, targetKb: 200 }))}>
+                    200 KB
+                  </button>
+                </div>
+
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(options.a4Sheet)}
+                    onChange={event => setOptions(current => ({ ...current, a4Sheet: event.target.checked }))}
+                  />
+                  Generate printable A4 photo sheet (with outside cut guides)
+                </label>
+                {options.a4Sheet ? (
+                  <>
+                    <div className="field">
+                      <div className="label-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label htmlFor={`a4-count-${tool.id}`}>Photos on sheet</label>
+                        {a4Layout && a4Layout.maxFit > 0 ? (
+                          <button
+                            type="button"
+                            className="btn compact"
+                            onClick={() => setOptions(current => ({ ...current, a4Count: 0 }))}
+                            title={`Set count to maximum printable fit (${a4Layout.maxFit} photos)`}
+                          >
+                            <Grid size={13} /> Max fit ({a4Layout.maxFit})
+                          </button>
+                        ) : null}
+                      </div>
+                      <select
+                        id={`a4-count-${tool.id}`}
+                        aria-label="Photos on sheet"
+                        value={options.a4Count ?? 8}
+                        onChange={event => setOptions(current => ({ ...current, a4Count: Number(event.target.value) }))}
+                      >
+                        <option value="4">4 photos</option>
+                        <option value="6">6 photos</option>
+                        <option value="8">8 photos</option>
+                        <option value="12">12 photos</option>
+                        <option value="16">16 photos</option>
+                        <option value="24">24 photos</option>
+                        <option value="30">30 photos</option>
+                        <option value="36">36 photos</option>
+                        <option value="0">Max fit ({a4Layout?.maxFit || 'auto'} photos)</option>
+                      </select>
+                    </div>
+                    <div className="row">
+                      {numberField('a4MarginMm', 'Margin (mm)', 2, 30, 1)}
+                      {numberField('a4SpacingMm', 'Gap / Spacing (mm)', 1, 20, 1)}
+                    </div>
+
+                    {a4Layout ? (
+                      <div className="a4-mini-card">
+                        <canvas
+                          ref={a4PreviewCanvasRef}
+                          aria-label="Live A4 sheet grid preview"
+                          className="a4-mini-canvas"
+                          onClick={() => setShowA4Modal(true)}
+                          title="Click to inspect full A4 print preview"
+                        />
+                        <div className="a4-mini-meta">
+                          <strong>A4 Sheet Layout ({a4Layout.placed} photos)</strong>
+                          <span>
+                            Grid: <b>{a4Layout.cols} × {a4Layout.rows}</b> (Max {a4Layout.maxFit})
+                          </span>
+                          <span>
+                            Margin {options.a4MarginMm ?? 10} mm · Gap {options.a4SpacingMm ?? 4} mm
+                          </span>
+                          <span className={!a4Layout.hasOverlap && a4Layout.withinBounds ? 'a4-ok' : 'a4-warn'}>
+                            {!a4Layout.hasOverlap && a4Layout.withinBounds
+                              ? '✓ Cut guides outside photo edges'
+                              : '⚠ Adjust photo size or margins'}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn compact"
+                            onClick={() => setShowA4Modal(true)}
+                          >
+                            <Maximize2 size={13} /> Inspect Full A4 Preview
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </>
+            ) : null}
+
+            <small className="muted passport-disclaimer">
+              Official verification notice: Presets follow common dimensions, but passport and visa authorities enforce strict rules on head height, lighting, expression, and background. Always verify your portal&apos;s official checklist before submitting.
             </small>
           </>
         ) : null}
@@ -2675,9 +3354,7 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
                     id={`sig-unit-${tool.id}`}
                     aria-label="Signature size unit"
                     value={options.unit || 'px'}
-                    onChange={event =>
-                      setOptions(current => ({ ...current, unit: event.target.value as PhysicalUnit }))
-                    }
+                    onChange={event => handleUnitChange(event.target.value as PhysicalUnit)}
                   >
                     <option value="px">Pixels (px)</option>
                     <option value="cm">Centimetres (cm)</option>
@@ -2768,13 +3445,29 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
               <select
                 id={`rotate-angle-${tool.id}`}
                 aria-label="Rotate"
-                value={options.angle}
-                onChange={event => setOptions(current => ({ ...current, angle: Number(event.target.value) }))}
+                value={
+                  [0, 90, 180, 270].includes(((Math.round(options.angle ?? 0) % 360) + 360) % 360)
+                    ? ((Math.round(options.angle ?? 0) % 360) + 360) % 360
+                    : 'custom'
+                }
+                onChange={event => {
+                  if (event.target.value === 'custom') return;
+                  const deg = Number(event.target.value);
+                  setStageTransform(prev => ({ ...prev, rotation: deg }));
+                  setOptions(current => ({
+                    ...current,
+                    angle: deg,
+                    stageTransform: { ...stageTransform, rotation: deg },
+                  }));
+                }}
               >
                 <option value="0">0° (flip only)</option>
                 <option value="90">90° clockwise</option>
                 <option value="180">180°</option>
                 <option value="270">270° clockwise</option>
+                {![0, 90, 180, 270].includes(((Math.round(options.angle ?? 0) % 360) + 360) % 360) ? (
+                  <option value="custom">Custom ({Math.round(options.angle ?? 0)}°)</option>
+                ) : null}
               </select>
             </div>
             <div className="field">
@@ -2783,9 +3476,16 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
                 id={`rotate-flip-${tool.id}`}
                 aria-label="Flip after rotation"
                 value={options.flip || 'none'}
-                onChange={event =>
-                  setOptions(current => ({ ...current, flip: event.target.value as ImageOptions['flip'] }))
-                }
+                onChange={event => {
+                  const nextFlip = event.target.value as ImageOptions['flip'];
+                  const nextFlipX = nextFlip === 'horizontal';
+                  setStageTransform(prev => ({ ...prev, flipX: nextFlipX }));
+                  setOptions(current => ({
+                    ...current,
+                    flip: nextFlip,
+                    stageTransform: { ...stageTransform, flipX: nextFlipX },
+                  }));
+                }}
               >
                 <option value="none">No flip</option>
                 <option value="horizontal">Flip horizontally</option>
@@ -2905,16 +3605,46 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
         ) : null}
         {tool.workflow === 'dimension-check' ? (
           <div className="notice" role="status" aria-live="polite">
-            {sourceMeta
-              ? `Detected: ${sourceMeta.width} × ${sourceMeta.height} px · ${sourceMeta.aspectRatio} (${sourceMeta.orientation}) · ${sourceMeta.megapixels} MP · ${formatBytes(sourceMeta.size)}`
-              : 'Upload an image to inspect actual dimensions, aspect ratio, orientation, and file metadata.'}
+            {sourceMeta ? (
+              <div style={{ display: 'grid', gap: 6 }}>
+                <div>
+                  <b>{sourceMeta.width} × {sourceMeta.height} px</b> · {sourceMeta.aspectRatio} ({sourceMeta.orientation}) · {sourceMeta.megapixels} MP · {formatBytes(sourceMeta.size)}
+                </div>
+                <div style={{ fontSize: 11.5, color: '#334155', display: 'grid', gap: 2 }}>
+                  <span>Print size at 72 DPI: {(sourceMeta.width / 72).toFixed(2)} × {(sourceMeta.height / 72).toFixed(2)} in</span>
+                  <span>Print size at 96 DPI: {(sourceMeta.width / 96).toFixed(2)} × {(sourceMeta.height / 96).toFixed(2)} in</span>
+                  <span>Print size at 150 DPI: {((sourceMeta.width / 150) * 2.54).toFixed(1)} × {((sourceMeta.height / 150) * 2.54).toFixed(1)} cm</span>
+                  <span>Print size at 300 DPI: {((sourceMeta.width / 300) * 2.54).toFixed(1)} × {((sourceMeta.height / 300) * 2.54).toFixed(1)} cm</span>
+                </div>
+              </div>
+            ) : (
+              'Upload an image to inspect actual dimensions, aspect ratio, orientation, and print sizes across DPIs.'
+            )}
           </div>
         ) : null}
         {tool.workflow === 'quality-check' ? (
           <div className="notice" role="status" aria-live="polite">
-            {sourceMeta
-              ? `Source: ${formatBytes(sourceMeta.size)} (${sourceMeta.type}) · ${sourceMeta.bitsPerPixel} bits/px. Adjust quality below and click Analyze & Export to compare.`
-              : 'Upload an image to analyze file size, format, dimensions, and test quick browser compression reduction.'}
+            {sourceMeta ? (
+              <div style={{ display: 'grid', gap: 4 }}>
+                <div>
+                  Source: <b>{formatBytes(sourceMeta.size)}</b> ({sourceMeta.type}) · {sourceMeta.bitsPerPixel} bits/px
+                </div>
+                {previewMeta ? (
+                  <div>
+                    Live {outputExt(previewMeta.type).toUpperCase()} ({Math.round(Number(options.quality || 0.82) * 100)}%):{' '}
+                    <b>{formatBytes(previewMeta.size)}</b> (
+                    {sourceMeta.size > 0
+                      ? previewMeta.size <= sourceMeta.size
+                        ? `${Math.round((1 - previewMeta.size / sourceMeta.size) * 100)}% smaller`
+                        : `${Math.round((previewMeta.size / sourceMeta.size - 1) * 100)}% larger`
+                      : '0%'}
+                    )
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              'Upload an image to analyze file size, format, dimensions, and test live browser compression reduction.'
+            )}
           </div>
         ) : null}
         {tool.workflow === 'remove-metadata' ? (
@@ -3045,33 +3775,39 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           </div>
         ) : null}
 
-        {firstResult ? (
+        {activeExportResult ? (
           <div className="result-ready" role="region" aria-live="polite" aria-label="Processed result download">
             <div>
               <Check size={16} />
               <div>
-                <b>{results.length > 1 ? 'Results ready' : 'Result ready'}</b>
+                <b>
+                  {results.length > 1
+                    ? 'Results ready'
+                    : firstResult
+                    ? 'Result ready'
+                    : 'Live result ready'}
+                </b>
                 <span>
                   {results.length > 1
                     ? `${results.length} files processed`
-                    : `${formatBytes(firstResult.blob.size)} · ${firstResult.width} × ${firstResult.height} px · ${outputExt(firstResult.type).toUpperCase()}`}
+                    : `${formatBytes(activeExportResult.blob.size)} · ${activeExportResult.width} × ${activeExportResult.height} px · ${outputExt(activeExportResult.type).toUpperCase()}`}
                 </span>
               </div>
             </div>
             <div className="result-actions">
-              {results.length === 1 ? (
+              {results.length <= 1 ? (
                 <>
                   <button
                     type="button"
                     className="btn success desktop-only-action"
-                    onClick={() => downloadBlob(firstResult.blob, firstResult.name)}
+                    onClick={() => downloadBlob(activeExportResult.blob, activeExportResult.name)}
                   >
                     <Download size={18} /> Download
                   </button>
-                  <a className="btn" href={firstResult.url} target="_blank" rel="noopener noreferrer">
+                  <a className="btn" href={activeExportResult.url} target="_blank" rel="noopener noreferrer">
                     <Eye size={18} /> Preview
                   </a>
-                  <button type="button" className="btn" onClick={() => void shareResult(firstResult)}>
+                  <button type="button" className="btn" onClick={() => void shareResult(activeExportResult)}>
                     <Share2 size={18} /> Share
                   </button>
                 </>
@@ -3090,7 +3826,9 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
             </div>
           </div>
         ) : null}
+        </div>
 
+        <div className={mobileControlTab === 'options' ? 'mobile-tab-hidden' : ''}>
         <div className="pro-tip-box" role="note" aria-label={proTip.title}>
           <div className="pro-tip-head">
             <Lightbulb size={15} />
@@ -3099,14 +3837,77 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
           <p>{proTip.tip}</p>
         </div>
 
-        <div className="privacy-note">
-          <ShieldMini />
-          <div>
-            <b>Browser processing</b>
-            <span>No sign-in required.</span>
+        <div className="privacy-note-row">
+          <div className="privacy-note">
+            <ShieldMini />
+            <div>
+              <b>Browser-local processing</b>
+              <span>Zero server uploads · No sign-in required.</span>
+            </div>
           </div>
+          <FeedbackModal toolId={tool.id} toolName={tool.name} />
+        </div>
         </div>
       </aside>
+
+      {/* Expandable Full A4 Print Sheet Preview Modal */}
+      {showA4Modal && photoPreset && options.a4Sheet && a4Layout ? (
+        <div
+          className="ajn-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="a4-preview-modal-title"
+          onClick={e => {
+            if (e.target === e.currentTarget) setShowA4Modal(false);
+          }}
+        >
+          <div className="ajn-modal-card a4-modal-card">
+            <div className="ajn-modal-head">
+              <div>
+                <h3 id="a4-preview-modal-title">A4 Printable Photo Sheet Preview</h3>
+                <p>
+                  {a4Layout.placed} copies · {a4Layout.cols}×{a4Layout.rows} grid · {physicalReadout.wMm}×{physicalReadout.hMm} mm @ {physicalReadout.dpi} DPI
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close A4 preview"
+                onClick={() => setShowA4Modal(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="a4-modal-stage">
+              <canvas
+                ref={a4ModalCanvasRef}
+                aria-label="Full A4 print layout inspection canvas"
+                className="a4-modal-canvas"
+              />
+            </div>
+            <div className="a4-modal-foot">
+              <span className="small muted">
+                Dashed border marks printable margin ({options.a4MarginMm ?? 10} mm). Solid thin lines mark cut guides outside photo edges.
+              </span>
+              <div className="a4-modal-actions">
+                <button type="button" className="btn compact" onClick={() => setShowA4Modal(false)}>
+                  Close
+                </button>
+                <button
+                  type="button"
+                  className="btn primary compact"
+                  onClick={() => {
+                    setShowA4Modal(false);
+                    void run();
+                  }}
+                >
+                  <Play size={14} /> Generate A4 Sheet
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Sticky mobile bottom action bar: ONE primary action, single-line label, positioned above bottom nav */}
       <div
@@ -3115,17 +3916,17 @@ export function ImageEditor({ tool }: { tool: ImageTool }) {
         aria-label="Primary tool action"
         style={{ display: keyboardOpen ? 'none' : undefined }}
       >
-        {firstResult ? (
-          results.length === 1 ? (
+        {activeExportResult ? (
+          results.length <= 1 ? (
             <>
               <button
                 type="button"
                 className="btn success primary-action-btn"
-                onClick={() => downloadBlob(firstResult.blob, firstResult.name)}
-                title={`Download ${firstResult.name}`}
+                onClick={() => downloadBlob(activeExportResult.blob, activeExportResult.name)}
+                title={`Download ${activeExportResult.name}`}
               >
                 <Download size={17} />
-                <span className="single-line-label">Download · {formatBytes(firstResult.blob.size)}</span>
+                <span className="single-line-label">Download · {formatBytes(activeExportResult.blob.size)}</span>
               </button>
               <button
                 type="button"

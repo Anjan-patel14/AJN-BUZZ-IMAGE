@@ -63,3 +63,51 @@ export function savePreset(name: string, tool: ToolId, options: Record<string, u
   return preset;
 }
 export function deletePreset(id: string) { write(PRESETS_KEY, savedPresets().filter(item => item.id !== id)); }
+
+export interface LocalWorkspaceBackup {
+  version: 1;
+  exportedAt: string;
+  favorites: ToolId[];
+  recent: ToolId[];
+  presets: SavedPreset[];
+}
+
+export function exportLocalWorkspaceBackup(): LocalWorkspaceBackup {
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    favorites: favoriteTools(),
+    recent: recentTools(),
+    presets: savedPresets(),
+  };
+}
+
+export function importLocalWorkspaceBackup(rawJson: string): { ok: boolean; presetsCount: number; favoritesCount: number } {
+  try {
+    const parsed = JSON.parse(rawJson) as Partial<LocalWorkspaceBackup>;
+    if (!parsed || typeof parsed !== 'object') return { ok: false, presetsCount: 0, favoritesCount: 0 };
+    const favs = Array.isArray(parsed.favorites)
+      ? parsed.favorites.filter((x): x is ToolId => typeof x === 'string')
+      : [];
+    const rec = Array.isArray(parsed.recent)
+      ? parsed.recent.filter((x): x is ToolId => typeof x === 'string').slice(0, MAX_RECENT_TOOLS)
+      : [];
+    const pres = Array.isArray(parsed.presets)
+      ? parsed.presets.filter(
+          (p): p is SavedPreset =>
+            Boolean(p) && typeof p.id === 'string' && typeof p.tool === 'string' && typeof p.name === 'string'
+        )
+      : [];
+    if (favs.length) write(FAVORITES_KEY, Array.from(new Set([...favs, ...favoriteTools()])).slice(0, 40));
+    if (rec.length) write(RECENT_KEY, Array.from(new Set([...rec, ...recentTools()])).slice(0, MAX_RECENT_TOOLS));
+    if (pres.length) {
+      const existingIds = new Set(savedPresets().map(p => p.id));
+      const merged = [...pres.filter(p => !existingIds.has(p.id)), ...savedPresets()].slice(0, 30);
+      write(PRESETS_KEY, merged);
+    }
+    return { ok: true, presetsCount: pres.length, favoritesCount: favs.length };
+  } catch {
+    return { ok: false, presetsCount: 0, favoritesCount: 0 };
+  }
+}
+

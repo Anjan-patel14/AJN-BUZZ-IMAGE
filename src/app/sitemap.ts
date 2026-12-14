@@ -24,13 +24,24 @@ export default function sitemap(): MetadataRoute.Sitemap {
     lastModified: now,
     changeFrequency: route.changeFrequency,
     priority: route.priority,
+    ...(route.path === '/'
+      ? {
+          images: [
+            `${SITE_URL}/images/studio/hero-studio.jpg`,
+            `${SITE_URL}/images/studio/passport-prints.jpg`,
+            `${SITE_URL}/images/studio/signature-craft.jpg`,
+            `${SITE_URL}/images/studio/compression-clarity.jpg`,
+          ],
+        }
+      : {}),
   }));
 
   const toolEntries: MetadataRoute.Sitemap = IMAGE_TOOLS.map((tool) => ({
     url: `${SITE_URL}/${tool.id}`,
     lastModified: now,
-    changeFrequency: tool.featured ? ('weekly' as const) : ('weekly' as const),
+    changeFrequency: 'weekly' as const,
     priority: tool.featured ? 0.9 : 0.85,
+    images: [`${SITE_URL}/seo-tools/${tool.id}.svg`],
   }));
 
   return [...staticEntries, ...toolEntries];

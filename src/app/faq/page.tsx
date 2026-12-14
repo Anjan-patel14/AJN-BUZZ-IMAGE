@@ -1,14 +1,70 @@
 import { buildPageMetadata } from '@/lib/seo';
-export const metadata = buildPageMetadata({ title: 'AJN Buzz FAQ', description: 'Answers about target-size image compression, formats, browser privacy, background removal and PDF shortcuts.', path: '/faq', index: true });
 import { Page } from '@/components/Shell';
-const items=[
-  ['Can I enter an exact compression size?','Yes. Choose Compress file to, enter a number and select KB or MB. AJN Buzz searches lossy quality first and can reduce dimensions when required to get under the target.'],
-  ['Will every image land on the exact byte value?','Not always. Browser encoders output discrete file sizes. AJN Buzz targets at-or-below the requested limit and reports when only a closest safe result is possible. JPG/WebP usually reach aggressive targets better than PNG.'],
-  ['Does Compress Image use the image I just selected?','Yes. A new selection clears stale results and the compressor runs on the current selected image only. The input is reset so the same file can be selected again later.'],
-  ['Do my images upload to AJN Buzz?','Not for the included browser processing tools. Selected source images are decoded and transformed locally by browser APIs.'],
-  ['Do I need an account?','No. Open any of the 30 image tools and use it directly.'],
-  ['Is Upscale Image AI?','No. This release uses high-quality browser resampling and labels it accurately.'],
-  ['How does Remove Background work?','It removes flat or near-flat colours using corner sampling or a selected background colour plus tolerance. It is not universal AI segmentation.'],
-  ['Why are PDF tools shown here?','They are shortcuts. Clicking a PDF card opens the matching workflow on ajnpdf.com instead of running a duplicate PDF processor in AJN Buzz.'],
+
+export const metadata = buildPageMetadata({
+  title: 'AJN BUZZ IMAGE FAQ',
+  description:
+    'Clear answers about target-KB image compression, passport A4 sheets, signature background cleaning, mobile memory limits, privacy, and local JSON backup.',
+  path: '/faq',
+  index: true,
+});
+
+const items = [
+  [
+    'How many image tools are included in AJN BUZZ IMAGE?',
+    'AJN BUZZ IMAGE offers exactly 30 public browser-local image tools across Resize & Compress (5), Photo Size & DPI (10), Signature Tools (6), Crop & Edit (6), and Convert Images (3), plus the Unified Image Studio on the homepage.',
+  ],
+  [
+    'Can I compress an image to an exact KB limit like 20 KB, 50 KB, or 100 KB?',
+    'Yes. In Compress Image, Compress Image to KB, or Signature Size Reducer, enter your KB or MB target. The engine searches encoder quality first and scales dimensions only when required to fit under the limit. You can inspect the Before/After slider and see a clear warning if heavy compression was needed.',
+  ],
+  [
+    'Why does PNG sometimes stay above my KB target?',
+    'PNG is a lossless format and cannot discard photographic detail the way JPG or WebP can. If a strict KB limit cannot be reached in PNG without shrinking dimensions dramatically, use the one-click Switch to WebP or Switch to JPG button.',
+  ],
+  [
+    'Do my photos or handwritten signatures get uploaded to a server?',
+    'No. Every tool processes pixels locally inside your web browser using Canvas and Web Worker APIs. No account is required and your personal files stay on your device.',
+  ],
+  [
+    'Does Passport Photo Maker guarantee official government approval?',
+    'No online cropper can guarantee approval for every embassy or exam authority. Our presets follow common specifications (such as 35 × 45 mm or 2 × 2 in at 300 DPI) and provide visual framing guides plus an inspectable A4 print preview, but you should always verify your portal’s official lighting, expression, and head-size rules.',
+  ],
+  [
+    'How do Passport background replacement and Signature Background Remover work?',
+    'Both use local edge-connected color analysis and tolerance controls rather than cloud AI segmentation. Passport background fill works cleanly on plain, evenly lit walls. Signature Background Remover strips white/light paper backgrounds and includes Checkerboard, White, and Dark inspection backdrops plus manual Erase/Restore brushes.',
+  ],
+  [
+    'What about very large images on mobile phones?',
+    'Mobile browsers enforce strict Canvas memory limits. Images over 12 MP or 10 MB trigger a helpful advisory, and outputs are safely capped at 16.7 megapixels so your mobile browser tab stays responsive instead of crashing.',
+  ],
+  [
+    'What happens to my favorites, recent tools, and presets if I clear browser data?',
+    'Because AJN BUZZ IMAGE stores preferences privately in browser local storage with no login required, clearing site data resets them. You can export a portable JSON backup anytime from the Presets page or homepage workspace bar and re-import it on any browser or device.',
+  ],
+  [
+    'Is Upscale Image an AI generator?',
+    'No. Upscale Image uses high-quality bicubic browser resampling to enlarge dimensions cleanly up to 4× (capped at 16.7 MP for browser stability) and labels this capability transparently.',
+  ],
 ];
-export default function FAQ(){return <Page><main className="section page-top"><div className="container narrow"><div className="eyebrow">FAQ</div><h1 className="page-title">Clear answers about image processing.</h1><div className="faq-list">{items.map(([q,a])=><details key={q}><summary>{q}</summary><p>{a}</p></details>)}</div></div></main></Page>}
+
+export default function FAQ() {
+  return (
+    <Page>
+      <main className="section page-top">
+        <div className="container narrow">
+          <div className="eyebrow">FAQ</div>
+          <h1 className="page-title">Clear answers about AJN BUZZ IMAGE.</h1>
+          <div className="faq-list">
+            {items.map(([q, a]) => (
+              <details key={q}>
+                <summary>{q}</summary>
+                <p>{a}</p>
+              </details>
+            ))}
+          </div>
+        </div>
+      </main>
+    </Page>
+  );
+}

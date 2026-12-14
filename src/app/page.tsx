@@ -1,8 +1,17 @@
+import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowRight, Check, ExternalLink, FileImage, FileText, Maximize2, Minimize2, PenLine, ScanFace, ShieldCheck, Sparkles, Wand2 } from 'lucide-react';
+import {
+  ArrowRight,
+  Cpu,
+  ExternalLink,
+  Lock,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import { buildPageMetadata, SITE_URL } from '@/lib/seo';
 import { Page } from '@/components/Shell';
 import { AdSlot } from '@/components/AdSlot';
+import { UnifiedWorkspace } from '@/components/UnifiedWorkspace';
 import { ToolCatalog } from '@/components/ToolCatalog';
 import { AjnProductsSection } from '@/components/AjnProductsSection';
 import { ToolIcon } from '@/components/ToolIcon';
@@ -10,109 +19,114 @@ import { IMAGE_TOOLS } from '@/lib/image-tools';
 
 export const metadata = buildPageMetadata({
   title: 'Resize, Compress, Crop, Convert & Edit Images Online',
-  description: 'Use 30 focused AJN BUZZ IMAGE tools for resizing, compression, KB targets, passport photos, signatures, cropping, conversion, background work and image editing.',
-  path: '/', index: true,
-  keywords: ['resize image online','compress image online','compress image to 100kb','passport photo maker','signature maker','image converter','photo size converter','remove background'],
+  description:
+    'Drop an image once or choose from 30 focused AJN BUZZ IMAGE tools for KB compression, passport photos, signatures, resizing, cropping, conversion, and EXIF removal — 100% in your browser.',
+  path: '/',
+  index: true,
+  keywords: [
+    'resize image online',
+    'compress image online',
+    'compress image to 100kb',
+    'passport photo maker',
+    'signature maker',
+    'image converter',
+    'photo size converter',
+    'remove background',
+  ],
 });
 
-const categoryCards = [
+const EDITORIAL_WORKFLOWS = [
   {
-    key: 'Optimize',
-    title: 'Resize & Compress',
-    icon: Maximize2,
-    copy: 'Resize images, reduce file size, compress to a target KB or MB limit, and enlarge images.',
-    countLabel: '5 tools',
-    links: [
-      { id: 'resize', name: 'Resize Image' },
-      { id: 'compress', name: 'Compress Image' },
-      { id: 'compress-to-kb', name: 'Compress Image to KB' },
-      { id: 'upscale', name: 'Upscale Image' },
-    ],
+    id: 'passport-photo-maker',
+    kicker: 'PASSPORT · VISA · EXAM ID',
+    title: 'Exact mm & 300 DPI passport sheets',
+    copy: 'Switch between India 35×45 mm, US 2×2 in, UK, Schengen, or custom sizes, replace plain backdrops, and inspect a crisp A4 print grid before downloading.',
+    image: '/images/studio/passport-prints.jpg',
+    alt: 'Crisp studio passport photo print strips measured with a brushed steel millimeter ruler',
+    cta: 'Open Passport Photo Maker',
+    secondary: { href: '/photo-35x45', label: '35 × 45 mm direct' },
   },
   {
-    key: 'Photo Size',
-    title: 'Photo Size & DPI',
-    icon: ScanFace,
-    copy: 'Prepare passport, ID, and application photos using pixels, physical dimensions, and DPI settings.',
-    countLabel: '10 tools',
-    links: [
-      { id: 'photo-size-converter', name: 'Photo Size Converter' },
-      { id: 'passport-photo-maker', name: 'Passport Photo Maker' },
-      { id: 'id-photo-maker', name: 'ID Photo Maker' },
-      { id: 'photo-35x45', name: '35 × 45 mm Photo' },
-    ],
+    id: 'signature-maker',
+    kicker: 'DIGITAL & SCANNED SIGNATURES',
+    title: 'Draw cleanly or strip paper shadows',
+    copy: 'Sketch with smooth pressure-sensitive ink on desktop or touchscreens, or upload a phone photo of a paper signature to clean the background and hit strict KB limits.',
+    image: '/images/studio/signature-craft.jpg',
+    alt: 'Fountain pen beside a crisp black ink signature on textured cotton paper',
+    cta: 'Open Signature Maker',
+    secondary: { href: '/signature-background-remover', label: 'Clean scanned signature' },
   },
   {
-    key: 'Signature',
-    title: 'Signature Tools',
-    icon: PenLine,
-    copy: 'Draw or upload signatures, trim blank margins, resize, compress, and export supported image formats.',
-    countLabel: '6 tools',
-    links: [
-      { id: 'signature-maker', name: 'Signature Maker' },
-      { id: 'signature-upload-crop', name: 'Upload Signature & Crop' },
-      { id: 'signature-resize', name: 'Signature Resize' },
-      { id: 'signature-size-reducer', name: 'Signature Size Reducer' },
-    ],
-  },
-  {
-    key: 'Edit',
-    title: 'Crop & Edit',
-    icon: Wand2,
-    copy: 'Crop, adjust, rotate, add text overlays, manage plain backgrounds, and inspect image metadata.',
-    countLabel: '6 tools',
-    links: [
-      { id: 'crop', name: 'Crop Image' },
-      { id: 'aspect-ratio-crop', name: 'Aspect Ratio Crop' },
-      { id: 'photo-editor', name: 'Photo Editor' },
-      { id: 'text-on-image', name: 'Text on Image' },
-    ],
-  },
-  {
-    key: 'Convert',
-    title: 'Convert Images',
-    icon: FileImage,
-    copy: 'Convert supported image formats to JPG, PNG, and WebP where supported.',
-    countLabel: '3 tools',
-    links: [
-      { id: 'convert', name: 'Convert Image' },
-      { id: 'convert-to-jpg', name: 'Image to JPG' },
-      { id: 'jpg-to-png', name: 'JPG to PNG / WebP' },
-    ],
+    id: 'compress-to-kb',
+    kicker: 'TARGET KB & VISUAL CLARITY',
+    title: 'Hit 20 KB, 50 KB, or 100 KB without guesswork',
+    copy: 'Binary-search quality tuning checks exact byte size automatically, compares original vs. compressed side-by-side, and warns you clearly if a limit requires downscaling.',
+    image: '/images/studio/compression-clarity.jpg',
+    alt: 'Precision camera lens resting beside a razor-sharp architectural fine-art print',
+    cta: 'Open Compress to KB',
+    secondary: { href: '/compress', label: 'Standard compressor' },
   },
 ];
 
-const popularSearches = [
-  { id: 'resize', label: 'Resize' },
-  { id: 'compress', label: 'Compress' },
-  { id: 'compress-to-kb', label: 'Compress to KB' },
-  { id: 'passport-photo-maker', label: 'Passport Photo' },
-  { id: 'signature-maker', label: 'Signature Maker' },
-  { id: 'crop', label: 'Crop' },
-  { id: 'photo-size-converter', label: 'Photo Size' },
-  { id: 'text-on-image', label: 'Text on Image' },
+const popular = [
+  'compress-to-kb',
+  'resize',
+  'passport-photo-maker',
+  'signature-maker',
+  'crop',
+  'photo-size-converter',
 ];
 
-const popular = ['resize','compress','compress-to-kb','passport-photo-maker','signature-maker','crop','photo-size-converter','text-on-image'];
-
-const QUICK_TOOL_ITEMS: Array<{ name: string; Icon: typeof Maximize2 }> = [
-  { name: 'Resize', Icon: Maximize2 },
-  { name: 'Compress', Icon: Minimize2 },
-  { name: 'Crop', Icon: Wand2 },
-  { name: 'Signature', Icon: PenLine },
-  { name: 'Convert', Icon: FileImage },
+const HOME_FAQS = [
+  {
+    question: 'Are my personal photos or signatures uploaded to a server?',
+    answer:
+      'No. All 30 image tools decode, resize, compress, crop, and encode images locally inside your web browser using HTML5 Canvas and Web Workers. Your files stay on your device.',
+  },
+  {
+    question: 'What happens if a portal requires an extreme KB limit (like 20 KB)?',
+    answer:
+      'Our target compressor automatically searches quality levels and, when needed, scales dimensions safely to stay at or under your KB cap. You will see a live Before/After comparison and a clear clarity notice if heavy compression was required.',
+  },
+  {
+    question: 'How do I keep my favorites and presets if I clear browser data or switch devices?',
+    answer:
+      'Favorites, recent tools, and saved presets are stored locally in your browser for privacy. You can export a portable JSON backup file anytime from the workspace bar or the Presets page and import it on another device.',
+  },
+  {
+    question: 'Need to edit or merge PDF files?',
+    answer:
+      'AJN BUZZ IMAGE focuses strictly on 30 image tools. For PDF merging, splitting, or signing, visit our separate companion workspace, AJN PDF at https://ajnpdf.com.',
+  },
 ];
 
 const homeGraph = {
   '@context': 'https://schema.org',
-  '@type': 'ItemList',
-  name: 'AJN BUZZ IMAGE tools',
-  itemListElement: IMAGE_TOOLS.map((tool, index) => ({
-    '@type': 'ListItem',
-    position: index + 1,
-    name: tool.name,
-    url: `${SITE_URL}/${tool.id}`,
-  })),
+  '@graph': [
+    {
+      '@type': 'ItemList',
+      name: 'AJN BUZZ IMAGE tools',
+      numberOfItems: IMAGE_TOOLS.length,
+      itemListElement: IMAGE_TOOLS.map((tool, index) => ({
+        '@type': 'ListItem',
+        position: index + 1,
+        name: tool.name,
+        description: tool.summary,
+        url: `${SITE_URL}/${tool.id}`,
+      })),
+    },
+    {
+      '@type': 'FAQPage',
+      mainEntity: HOME_FAQS.map((item) => ({
+        '@type': 'Question',
+        name: item.question,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.answer,
+        },
+      })),
+    },
+  ],
 };
 
 export default function Home() {
@@ -121,229 +135,132 @@ export default function Home() {
       <main>
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(homeGraph) }}
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(homeGraph).replace(/</g, '\\u003c') }}
         />
 
-        {/* MOBILE-FIRST IMMEDIATE TOOLS CATALOG & SEARCH */}
-        <section className="section tools-home-section">
+        {/* UNIFIED UPLOAD STUDIO — DROP ONCE, PROCESS OR HAND OFF */}
+        <section className="section unified-hero-section">
           <div className="container">
-            <div className="home-mobile-intro">
-              <h1>Resize, compress &amp; edit images instantly.</h1>
-              <p className="lead">
-                30 browser-local tools for photos, signatures, passports &amp; everyday files — no upload required.
-              </p>
-            </div>
-            <ToolCatalog />
+            <UnifiedWorkspace />
           </div>
         </section>
 
-        {/* PHASE 5: HERO & OVERVIEW SECTION BELOW THE TOOLS */}
-        <section className="hero home-hero" style={{ paddingTop: '20px', paddingBottom: '40px' }}>
-          <div className="container home-hero-grid">
-            <div className="home-hero-copy">
-              <div className="eyebrow">
-                <Sparkles size={13} /> SECURE BROWSER PROCESSING · Every tool, clearly listed
-              </div>
-              <h2>
-                Why choose <span>AJN BUZZ IMAGE?</span>
-              </h2>
-              <p className="lead">
-                AJN BUZZ keeps each workflow direct, with a dedicated page and focused controls for each task. Selected source images are decoded and transformed locally using browser Canvas APIs.
-              </p>
-
-              {/* POPULAR SEARCH TAGS */}
-              <div className="popular-searches" style={{ marginTop: '20px' }}>
-                <span>Popular searches</span>
-                {popularSearches.map((item) => (
-                  <Link key={item.id} href={`/${item.id}`}>
-                    {item.label}
-                  </Link>
-                ))}
-              </div>
-
-              {/* TRUST & CONVENIENCE POINTS */}
-              <div className="hero-checks" style={{ marginTop: '20px' }}>
-                <span>
-                  <Check size={15} /> 30 focused tools
-                </span>
-                <span>
-                  <Check size={15} /> No sign-in required
-                </span>
-                <span>
-                  <Check size={15} /> Clear download flow
-                </span>
-              </div>
-            </div>
-
-            {/* PHASE 6: HERO PREVIEW VISUAL */}
-            <div className="hero-visual" aria-label="AJN BUZZ IMAGE tool preview">
-              <div className="visual-window">
-                <div className="visual-window-top">
-                  <span></span>
-                  <span></span>
-                  <span></span>
-                  <b>AJN BUZZ IMAGE</b>
-                </div>
-                <div className="visual-workspace">
-                  <div className="visual-image-stage">
-                    <div className="visual-photo"></div>
-                    <div className="crop-frame"></div>
-                    <span className="dimension-tag">1024 × 1024 px</span>
-                  </div>
-                  <div className="visual-side">
-                    <div className="visual-side-title">Quick tools</div>
-                    {QUICK_TOOL_ITEMS.map(({ name, Icon }) => (
-                      <div className="visual-side-row" key={name}>
-                        <Icon size={15} />
-                        <span>{name}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                <div className="visual-bottom">
-                  <span>Example output</span>
-                  <b>JPG · 1024 × 1024 · 248 KB</b>
-                  <span className="visual-ready">Ready status</span>
+        {/* TRUST & DIFFERENTIATION STRIP */}
+        <section className="section proof-strip-section" aria-label="Privacy and technical guarantees">
+          <div className="container">
+            <div className="proof-strip">
+              <div className="proof-item">
+                <Lock size={20} />
+                <div>
+                  <strong>Zero server uploads</strong>
+                  <span>Every pixel stays inside your browser&apos;s local Canvas engine.</span>
                 </div>
               </div>
-              <div className="visual-badge badge-one">
-                <b>PX</b>
-                <span>CM · MM · IN</span>
+              <div className="proof-item">
+                <Maximize2 size={20} />
+                <div>
+                  <strong>Physical &amp; DPI math</strong>
+                  <span>Exact PX, CM, MM, inches &amp; 300 DPI calculations for print &amp; portals.</span>
+                </div>
               </div>
-              <div className="visual-badge badge-two">
-                <b>30+</b>
-                <span>Image tools</span>
+              <div className="proof-item">
+                <Minimize2 size={20} />
+                <div>
+                  <strong>Verified KB targeting</strong>
+                  <span>Live Before/After slider with transparent quality impact feedback.</span>
+                </div>
+              </div>
+              <div className="proof-item">
+                <Cpu size={20} />
+                <div>
+                  <strong>Portable local workspace</strong>
+                  <span>No accounts needed — export your presets &amp; favorites as JSON anytime.</span>
+                </div>
               </div>
             </div>
           </div>
         </section>
 
-        {/* PHASE 8: TOOL CATEGORIES SECTION */}
-        <section className="section category-section" style={{ paddingTop: '20px' }}>
+        {/* EDITORIAL STUDIO CAPABILITIES SHOWCASE */}
+        <section className="section showcase-section" aria-labelledby="showcase-heading">
           <div className="container">
             <div className="sectionhead">
               <div>
-                <div className="eyebrow">TOOL CATEGORIES</div>
-                <h2>Explore all 30 image tools</h2>
-                <p>Choose a task, open the dedicated tool, and start with your image.</p>
+                <h2 id="showcase-heading">Studio-grade tools for high-stakes uploads</h2>
+                <p>
+                  Designed for exam portals, visa applications, print sheets, and clean web publishing — without
+                  bloated menus.
+                </p>
               </div>
               <Link className="text-link" href="/tools">
-                Browse every tool <ArrowRight size={16} />
+                Browse all 30 tools <ArrowRight size={16} />
               </Link>
             </div>
-            <div className="category-grid">
-              {categoryCards.map((c) => {
-                const Icon = c.icon;
-                return (
-                  <article className="category-card" key={c.key}>
-                    <div className="category-icon">
-                      <Icon size={22} />
+
+            <div className="editorial-showcase-grid">
+              {EDITORIAL_WORKFLOWS.map((item) => (
+                <article className="editorial-card" key={item.id}>
+                  <Link href={`/${item.id}`} className="editorial-card-media" prefetch={false}>
+                    <Image
+                      src={item.image}
+                      alt={item.alt}
+                      width={800}
+                      height={600}
+                      className="editorial-card-img"
+                    />
+                  </Link>
+                  <div className="editorial-card-body">
+                    <span className="editorial-kicker">{item.kicker}</span>
+                    <h3>{item.title}</h3>
+                    <p>{item.copy}</p>
+                    <div className="editorial-card-actions">
+                      <Link href={`/${item.id}`} className="btn primary compact" prefetch={false}>
+                        {item.cta} <ArrowRight size={14} />
+                      </Link>
+                      <Link href={item.secondary.href} className="editorial-secondary-link" prefetch={false}>
+                        {item.secondary.label}
+                      </Link>
                     </div>
-                    <div className="category-card-head">
-                      <h3>{c.title}</h3>
-                      <span>{c.countLabel}</span>
-                    </div>
-                    <p>{c.copy}</p>
-                    <div className="category-links">
-                      {c.links.map((link) => (
-                        <Link key={link.id} href={`/${link.id}`}>
-                          {link.name}
-                          <ArrowRight size={13} />
-                        </Link>
-                      ))}
-                    </div>
-                    <Link
-                      className="category-more"
-                      href={`/tools?category=${encodeURIComponent(c.key)}`}
-                    >
-                      View category <ArrowRight size={13} />
-                    </Link>
-                  </article>
-                );
-              })}
+                  </div>
+                </article>
+              ))}
             </div>
           </div>
         </section>
 
-        {/* AJN PDF PROMO BANNER */}
-        <section className="section ajnpdf-promo-section">
+        {/* COMPLETE 30-TOOL DIRECTORY */}
+        <section id="all-tools" className="section tools-home-section">
           <div className="container">
-            <div className="ajnpdf-promo">
-              <div className="ajnpdf-promo-copy">
-                <div className="ajnpdf-brandline">
-                  <span className="ajnpdf-mark">
-                    <FileText size={23} />
-                  </span>
-                  <div>
-                    <b>AJN PDF</b>
-                    <small>Online PDF tools</small>
-                  </div>
-                </div>
-                <div className="eyebrow">Need to work with a PDF?</div>
-                <h2>Edit, merge, compress, split and sign PDFs.</h2>
-                <p>
-                  AJN PDF is the separate PDF workspace from the same AJN product family. Open the
-                  PDF tool you need without mixing PDF functions into your image workflow.
-                </p>
-                <div className="ajnpdf-actions">
-                  <a
-                    className="btn pdf-primary"
-                    href="https://ajnpdf.com"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Open AJN PDF <ExternalLink size={15} />
-                  </a>
-                  <span>Edit · Merge · Compress · Split · Sign</span>
-                </div>
-              </div>
-              <div className="ajnpdf-preview">
-                <div className="pdf-preview-window">
-                  <div className="pdf-mini-row active">
-                    <FileText size={14} /> Edit PDF
-                  </div>
-                  <div className="pdf-mini-row">
-                    <FileText size={14} /> Merge PDF
-                  </div>
-                  <div className="pdf-mini-row">
-                    <FileText size={14} /> Compress PDF
-                  </div>
-                  <div className="pdf-mini-row">
-                    <FileText size={14} /> Split PDF
-                  </div>
-                  <div className="pdf-mini-row">
-                    <FileText size={14} /> Sign PDF
-                  </div>
-                </div>
-                <div className="pdf-paper">
-                  <FileText size={35} />
-                  <b>PDF</b>
-                  <span>Tools</span>
-                </div>
+            <div className="sectionhead">
+              <div>
+                <div className="eyebrow">Every tool, clearly listed</div>
+                <h2>Explore all 30 image tools</h2>
+                <p>Pick any specialized tool below — or drop an image in the studio above to start fast.</p>
               </div>
             </div>
+            <ToolCatalog showToolbar={false} />
           </div>
         </section>
 
         <AdSlot slot="home" />
 
-        {/* POPULAR TOOLS */}
+        {/* POPULAR TOOLS & SIMPLE WORKFLOW */}
         <section className="section popular-section">
           <div className="container">
             <div className="sectionhead">
               <div>
-                <div className="eyebrow">START HERE</div>
+                <div className="eyebrow">MOST FREQUENT</div>
                 <h2>Popular image tools</h2>
-                <p>Direct links to common image tasks.</p>
+                <p>Jump straight into the six most-used workflows across AJN BUZZ IMAGE.</p>
               </div>
             </div>
             <div className="popular-grid">
               {popular.map((id) => {
                 const t = IMAGE_TOOLS.find((x) => x.id === id)!;
                 return (
-                  <Link className="popular-card" href={`/${id}`} key={id}>
+                  <Link className="popular-card" href={`/${id}`} key={id} prefetch={false}>
                     <div className="popular-icon">
-                      <ToolIconShim name={t.icon} />
+                      <ToolIcon name={t.icon} size={20} />
                     </div>
                     <div>
                       <b>{t.name}</b>
@@ -357,59 +274,40 @@ export default function Home() {
           </div>
         </section>
 
-        {/* HOW IT WORKS */}
+        {/* THREE-STEP WORKFLOW */}
         <section className="section how-section">
           <div className="container">
             <div className="sectionhead">
               <div>
                 <div className="eyebrow">SIMPLE WORKFLOW</div>
-                <h2>Three steps from image to result</h2>
+                <h2>Three steps from raw photo to verified file</h2>
               </div>
             </div>
             <div className="how-grid">
               <article>
                 <span>01</span>
-                <h3>Choose the exact task</h3>
-                <p>Open the dedicated resize, compression, photo, signature, editing or conversion workflow.</p>
+                <h3>Drop once or pick a tool</h3>
+                <p>
+                  Start in the unified workspace above for instant compression or passport sizing, or open any
+                  specialized tool directly.
+                </p>
               </article>
               <article>
                 <span>02</span>
-                <h3>Set the details</h3>
-                <p>Enter pixels, CM, MM, inches, DPI, KB targets, crop ratios or the editing controls the task needs.</p>
+                <h3>Inspect live before/after</h3>
+                <p>
+                  Adjust exact KB limits, pixels, CM/MM/inches, DPI, crop guides, or signature cleanup and see
+                  changes instantaneously.
+                </p>
               </article>
               <article>
                 <span>03</span>
-                <h3>Download the result</h3>
-                <p>Review the output, then use the visible download action to save your finished image.</p>
+                <h3>Download locally &amp; save presets</h3>
+                <p>
+                  Save your processed image straight from browser memory. Keep favourite settings as reusable
+                  presets with JSON backup.
+                </p>
               </article>
-            </div>
-          </div>
-        </section>
-
-        {/* TRUST & VALUE PANEL */}
-        <section className="section trust-section">
-          <div className="container">
-            <div className="trust-panel">
-              <div>
-                <ShieldCheck size={24} />
-                <b>Focused tools</b>
-                <span>Each card maps to a specific image task.</span>
-              </div>
-              <div>
-                <Maximize2 size={24} />
-                <b>Exact sizing</b>
-                <span>PX, CM, MM, inches and DPI workflows.</span>
-              </div>
-              <div>
-                <Minimize2 size={24} />
-                <b>Target compression</b>
-                <span>Use KB/MB targets where the workflow supports them.</span>
-              </div>
-              <div>
-                <FileImage size={24} />
-                <b>Clear output</b>
-                <span>Preview and download the processed image.</span>
-              </div>
             </div>
           </div>
         </section>
@@ -419,38 +317,52 @@ export default function Home() {
           <div className="container narrow">
             <div className="sectionhead">
               <div>
-                <div className="eyebrow">QUESTIONS</div>
-                <h2>About AJN BUZZ IMAGE</h2>
+                <div className="eyebrow">QUESTIONS &amp; TRANSPARENCY</div>
+                <h2>How AJN BUZZ IMAGE handles your files</h2>
               </div>
             </div>
             <div className="home-faq">
               <details open>
-                <summary>How many image tools are available?</summary>
-                <p>AJN BUZZ IMAGE currently lists 30 focused public image tools across compression, resizing, photo sizing, signatures, editing and conversion.</p>
+                <summary>Are my personal photos or signatures uploaded to a server?</summary>
+                <p>
+                  No. All 30 image tools decode, resize, compress, crop, and encode images locally inside your web
+                  browser using HTML5 Canvas and Web Workers. Your files stay on your device.
+                </p>
               </details>
               <details>
-                <summary>Can I resize a photo in CM, MM or inches?</summary>
-                <p>Yes. The physical-size workflows calculate output pixels from the selected unit and DPI.</p>
+                <summary>What happens if a portal requires an extreme KB limit (like 20 KB)?</summary>
+                <p>
+                  Our target compressor automatically searches quality levels and, when needed, scales dimensions
+                  safely to stay at or under your KB cap. You will see a live Before/After comparison and a clear
+                  clarity notice if heavy compression was required.
+                </p>
               </details>
               <details>
-                <summary>Can I compress an image to a KB target?</summary>
-                <p>Yes. The target compression workflows let you enter a KB or MB target and attempt an at-or-below output.</p>
+                <summary>How do I keep my favorites and presets if I clear browser data or switch devices?</summary>
+                <p>
+                  Favorites, recent tools, and saved presets are stored locally in your browser for privacy. You
+                  can export a portable JSON backup file anytime from the workspace bar or the Presets page and
+                  import it on another device.
+                </p>
               </details>
               <details>
-                <summary>Is AJN PDF part of the image editor?</summary>
-                <p>No. AJN PDF is a separate product. The AJN PDF card on this page is a cross-link for users who need PDF tools.</p>
+                <summary>Need to edit or merge PDF files?</summary>
+                <p>
+                  AJN BUZZ IMAGE focuses strictly on 30 image tools. For PDF merging, splitting, or signing, visit
+                  our separate companion workspace,{' '}
+                  <a href="https://ajnpdf.com" target="_blank" rel="noopener noreferrer" className="inline-link">
+                    AJN PDF <ExternalLink size={12} />
+                  </a>
+                  .
+                </p>
               </details>
             </div>
           </div>
         </section>
 
-        {/* EXPLORE AJN PRODUCTS SECTION */}
+        {/* COMPACT AJN ECOSYSTEM STRIP */}
         <AjnProductsSection />
       </main>
     </Page>
   );
-}
-
-function ToolIconShim({ name }: { name: string }) {
-  return <ToolIcon name={name} size={20} />;
 }

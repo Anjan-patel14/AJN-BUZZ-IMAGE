@@ -15,9 +15,71 @@ function tone(category: ToolCategory) {
   return { card: 'ajn-card-blue', icon: 'ajn-icon-blue' };
 }
 
-export function ToolCatalog({ mode = 'all' }: { mode?: 'all' | 'favorites' | 'recent' }) {
+interface QuickIntent {
+  id: string;
+  label: string;
+  hint: string;
+  toolIds: ToolId[];
+}
+
+const QUICK_INTENTS: QuickIntent[] = [
+  {
+    id: 'popular',
+    label: 'Most Used (8)',
+    hint: 'Top tools for everyday photo, form & web tasks',
+    toolIds: [
+      'compress-to-kb',
+      'compress',
+      'resize',
+      'passport-photo-maker',
+      'signature-maker',
+      'crop',
+      'photo-size-converter',
+      'convert',
+    ],
+  },
+  {
+    id: 'forms',
+    label: 'Exam & Gov Forms',
+    hint: 'Exact KB limits, 35×45 mm photos & crisp signatures',
+    toolIds: [
+      'compress-to-kb',
+      'passport-photo-maker',
+      'id-photo-maker',
+      'photo-35x45',
+      'signature-maker',
+      'signature-size-reducer',
+      'signature-background-remover',
+      'dpi-changer',
+    ],
+  },
+  {
+    id: 'web',
+    label: 'Web & Social',
+    hint: 'Fast WebP/JPG compression, ratios & clean edits',
+    toolIds: [
+      'compress',
+      'resize',
+      'aspect-ratio-crop',
+      'convert',
+      'jpg-to-png',
+      'photo-editor',
+      'text-on-image',
+      'remove-metadata',
+    ],
+  },
+];
+
+export function ToolCatalog({
+  mode = 'all',
+  showToolbar = true,
+}: {
+  mode?: 'all' | 'favorites' | 'recent';
+  showToolbar?: boolean;
+}) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<'All' | ToolCategory>('All');
+  const [intent, setIntent] = useState<string>('all');
   const [favorites, setFavorites] = useState<ToolId[]>([]);
   const [recent, setRecent] = useState<ToolId[]>([]);
 
@@ -36,9 +98,15 @@ export function ToolCatalog({ mode = 'all' }: { mode?: 'all' | 'favorites' | 're
   }, []);
 
   useEffect(() => {
-    const c = (new URLSearchParams(window.location.search).get('category') || 'All') as 'All' | ToolCategory;
+    if (!showToolbar) return;
+    const params = new URLSearchParams(window.location.search);
+    const c = (params.get('category') || 'All') as 'All' | ToolCategory;
     if (TOOL_CATEGORIES.includes(c)) setCategory(c);
-  }, []);
+    const q = params.get('q');
+    if (q) setQuery(q.slice(0, 120));
+  }, [showToolbar]);
+
+  const activeIntent = useMemo(() => QUICK_INTENTS.find((item) => item.id === intent) || null, [intent]);
 
   const tools = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -47,107 +115,115 @@ export function ToolCatalog({ mode = 'all' }: { mode?: 'all' | 'favorites' | 're
     return IMAGE_TOOLS.filter((tool) => {
       if (mode === 'favorites' && !favorites.includes(tool.id)) return false;
       if (mode === 'recent' && !recent.includes(tool.id)) return false;
+      if (activeIntent && !activeIntent.toolIds.includes(tool.id)) return false;
       if (category !== 'All' && tool.category !== category) return false;
       if (queryTokens.length === 0) return true;
 
-      const searchableText = `${tool.id} ${tool.name} ${tool.shortName} ${tool.category} ${tool.summary} ${tool.description} ${tool.formats} ${tool.seoKeywords.join(' ')}`.toLowerCase();
+      const searchableText =
+        `${tool.id} ${tool.name} ${tool.shortName} ${tool.category} ${tool.summary} ${tool.description} ${tool.formats} ${tool.seoKeywords.join(' ')}`.toLowerCase();
       return queryTokens.every((token) => searchableText.includes(token));
     }).sort((a, b) => (mode === 'recent' ? recent.indexOf(a.id) - recent.indexOf(b.id) : 0));
-  }, [query, category, favorites, recent, mode]);
+  }, [query, category, activeIntent, favorites, recent, mode]);
 
-  const isFiltering = query.trim().length > 0 || category !== 'All';
+  const isFiltering = query.trim().length > 0 || category !== 'All' || intent !== 'all';
 
   return (
     <>
-      <div className="catalog-surface ajn-glass-card" style={{ marginBottom: '18px' }}>
-        <div className="catalog-toolbar" style={{ margin: 0, padding: 0, border: 0, background: 'transparent' }}>
-          <label className="searchbox" style={{ position: 'relative' }}>
-            <Search size={18} style={{ flexShrink: 0, color: 'var(--ajn-blue)' }} />
-            <input
-              id="home-tool-search"
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search 30 tools by name or task (e.g. compress, passport, 35x45, signature, crop)..."
-              aria-label="Filter image tools by name or task"
-            />
-            {query ? (
+      {showToolbar ? (
+        <div className="catalog-surface ajn-glass-card">
+          <div className="catalog-toolbar">
+            <label className="searchbox">
+              <Search size={17} className="searchbox-icon" />
+              <input
+                id="home-tool-search"
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by task or size (e.g. 50kb, passport, 35x45, signature, webp, crop)..."
+                aria-label="Filter image tools by name or task"
+              />
+              {query ? (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="searchbox-clear"
+                  aria-label="Clear search"
+                  title="Clear search"
+                >
+                  <X size={15} />
+                </button>
+              ) : null}
+            </label>
+            <div className="category-tabs" aria-label="Tool categories">
+              {TOOL_CATEGORIES.map((item) => (
+                <button
+                  type="button"
+                  key={item}
+                  className={category === item ? 'active' : ''}
+                  onClick={() => {
+                    setCategory(item);
+                    if (item !== 'All') setIntent('all');
+                  }}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {mode === 'all' ? (
+            <div className="catalog-intent-row" role="group" aria-label="Filter by goal">
+              <span className="catalog-intent-label">Quick views:</span>
               <button
                 type="button"
-                onClick={() => setQuery('')}
-                style={{
-                  background: 'transparent',
-                  border: 0,
-                  cursor: 'pointer',
-                  padding: '4px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: 'var(--ajn-muted)',
-                  borderRadius: '50%',
+                className={`intent-btn ${intent === 'all' && category === 'All' ? 'active' : ''}`}
+                onClick={() => {
+                  setIntent('all');
+                  setCategory('All');
                 }}
-                aria-label="Clear search"
-                title="Clear search"
               >
-                <X size={16} />
+                All 30 Tools
               </button>
-            ) : null}
-          </label>
-          <div className="category-tabs" aria-label="Tool categories">
-            {TOOL_CATEGORIES.map((item) => (
-              <button
-                key={item}
-                className={category === item ? 'active' : ''}
-                onClick={() => setCategory(item)}
-              >
-                {item}
-              </button>
-            ))}
-          </div>
-        </div>
+              {QUICK_INTENTS.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={`intent-btn ${intent === item.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setIntent(item.id);
+                    setCategory('All');
+                  }}
+                  title={item.hint}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
 
-        {isFiltering && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '12px',
-              paddingTop: '12px',
-              marginTop: '12px',
-              borderTop: '1px solid var(--ajn-stroke)',
-              fontSize: '11px',
-              color: 'var(--ajn-muted)',
-              fontWeight: 600,
-            }}
-          >
-            <span>
-              Showing <b style={{ color: 'var(--ajn-ink)' }}>{tools.length}</b> of 30 tools
-              {query.trim() ? <> matching &ldquo;<span style={{ color: 'var(--ajn-blue)' }}>{query.trim()}</span>&rdquo;</> : null}
-              {category !== 'All' ? <> in <span style={{ color: 'var(--ajn-ink)' }}>{category}</span></> : null}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setQuery('');
-                setCategory('All');
-              }}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--ajn-blue)',
-                cursor: 'pointer',
-                fontWeight: 800,
-                fontSize: '11px',
-                padding: '2px 6px',
-                textDecoration: 'underline',
-              }}
-            >
-              Reset filters
-            </button>
-          </div>
-        )}
-      </div>
+          {isFiltering ? (
+            <div className="catalog-filter-status">
+              <span>
+                Showing <strong>{tools.length}</strong> of 30 tools
+                {activeIntent ? <> · {activeIntent.hint}</> : null}
+                {query.trim() ? <> · matching &ldquo;{query.trim()}&rdquo;</> : null}
+                {category !== 'All' ? <> · in {category}</> : null}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setCategory('All');
+                  setIntent('all');
+                }}
+                className="catalog-reset-btn"
+              >
+                Reset filters
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <h2 className="sr-only">All 30 Image Tools</h2>
       {tools.length ? (
@@ -158,11 +234,12 @@ export function ToolCatalog({ mode = 'all' }: { mode?: 'all' | 'favorites' | 're
             return (
               <article className={`tool-card ajn-tool-card-pro ${t.card}`} key={tool.id}>
                 <button
+                  type="button"
                   className={`favorite-button ${fav ? 'active' : ''}`}
                   aria-label={fav ? `Remove ${tool.name} from favorites` : `Add ${tool.name} to favorites`}
                   onClick={() => toggleFavorite(tool.id)}
                 >
-                  <Heart size={16} fill={fav ? 'currentColor' : 'none'} />
+                  <Heart size={15} fill={fav ? 'currentColor' : 'none'} />
                 </button>
                 <Link href={`/${tool.id}`} className="tool-card-link" prefetch={false}>
                   <div className="tool-card-top">
@@ -170,16 +247,21 @@ export function ToolCatalog({ mode = 'all' }: { mode?: 'all' | 'favorites' | 're
                       <ToolIcon name={tool.icon} />
                     </div>
                   </div>
-                  <div className="tool-card-meta">
+                  <div className="tool-card-meta-clean">
                     <span>{tool.category}</span>
-                    {tool.badge ? <b>{tool.badge}</b> : null}
+                    {tool.badge ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <strong className="tool-card-accent">{tool.badge}</strong>
+                      </>
+                    ) : null}
                   </div>
                   <h3>{tool.name}</h3>
                   <p>{tool.summary}</p>
                   <div className="tool-card-details">
                     <span>{tool.formats}</span>
-                    <span>
-                      Open tool <ArrowUpRight size={13} />
+                    <span className="tool-card-open">
+                      Open <ArrowUpRight size={13} />
                     </span>
                   </div>
                 </Link>
@@ -188,21 +270,21 @@ export function ToolCatalog({ mode = 'all' }: { mode?: 'all' | 'favorites' | 're
           })}
         </div>
       ) : (
-        <div className="empty-state ajn-v4-card ajn-card-blue" style={{ padding: '40px 20px', textAlign: 'center' }}>
-          <Search size={32} style={{ margin: '0 auto 12px', color: 'var(--ajn-blue)' }} />
-          <h3 style={{ fontSize: '18px', margin: '0 0 6px', color: 'var(--ajn-ink)' }}>
+        <div className="empty-state ajn-v4-card ajn-card-blue">
+          <Search size={28} />
+          <h3>
             {mode === 'favorites'
-              ? 'No favorites yet'
+              ? 'No favorites saved yet'
               : mode === 'recent'
               ? 'No recent tools yet'
               : 'No matching tools found'}
           </h3>
-          <p style={{ fontSize: '12px', color: 'var(--ajn-muted)', margin: '0 auto 16px', maxWidth: '420px' }}>
+          <p>
             {mode === 'favorites'
-              ? 'Tap the heart icon on any tool card to save it to your favorites.'
+              ? 'Tap the heart button on any tool card to pin it here for one-click access.'
               : mode === 'recent'
-              ? 'Once you open and use an image tool, it will appear here.'
-              : `No image tools match "${query}". Try searching for compress, resize, passport, 35x45, signature, crop, or dpi.`}
+              ? 'Open any tool to build your local browser history automatically.'
+              : `No tools matched "${query}". Try searching for compress, 100kb, passport, 35x45, signature, crop, or dpi.`}
           </p>
           {isFiltering ? (
             <button
@@ -211,10 +293,10 @@ export function ToolCatalog({ mode = 'all' }: { mode?: 'all' | 'favorites' | 're
               onClick={() => {
                 setQuery('');
                 setCategory('All');
+                setIntent('all');
               }}
-              style={{ margin: '0 auto' }}
             >
-              Clear filters and view all 30 tools
+              Show all 30 tools
             </button>
           ) : null}
         </div>

@@ -75,6 +75,17 @@ export interface CanvasStageProps {
   brushEnabled?: boolean;
   brushStrokes?: BrushStroke[];
   onBrushStrokesChange?: (strokes: BrushStroke[]) => void;
+  brushLogicalSize?: StageSize;
+  // Real-time visual effects rendered directly on stage
+  flipY?: boolean;
+  canvasFilter?: string;
+  textOverlay?: {
+    text: string;
+    fontSize: number;
+    color: string;
+    opacity: number;
+    position: string;
+  };
 }
 
 type DragMode =
@@ -134,6 +145,10 @@ export function CanvasStage({
   brushEnabled = false,
   brushStrokes = [],
   onBrushStrokesChange,
+  brushLogicalSize,
+  flipY = false,
+  canvasFilter,
+  textOverlay,
 }: CanvasStageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -383,6 +398,15 @@ export function CanvasStage({
       }
 
       // Standard transform draw (proxy during fast drag, full source on settle)
+      ctx.save();
+      if (canvasFilter) {
+        ctx.filter = canvasFilter;
+      }
+      if (flipY) {
+        ctx.translate(cssWidth / 2, cssHeight / 2);
+        ctx.scale(1, -1);
+        ctx.translate(-cssWidth / 2, -cssHeight / 2);
+      }
       if (
         !highQuality &&
         proxyCanvasRef.current &&
@@ -392,6 +416,51 @@ export function CanvasStage({
         drawTransformedImage(ctx, proxyCanvasRef.current, sourceSize, targetSize, transform, fitMode);
       } else {
         drawTransformedImage(ctx, imageSource, sourceSize, targetSize, transform, fitMode);
+      }
+      ctx.restore();
+
+      // Real-time text overlay preview matching image-engine.ts export
+      if (textOverlay && textOverlay.text.trim()) {
+        const text = textOverlay.text.trim().slice(0, 140);
+        const stageScale = cssWidth / Math.max(1, sourceWidth);
+        const clampedSrcFont = Math.max(14, Math.min(220, textOverlay.fontSize || Math.round(sourceWidth / 18)));
+        const fontSize = Math.max(10, clampedSrcFont * stageScale);
+        const pad = Math.max(8, Math.round(fontSize * 0.75));
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.08, Math.min(1, textOverlay.opacity ?? 0.85));
+        ctx.font = `800 ${fontSize}px Inter, system-ui, sans-serif`;
+        ctx.fillStyle = textOverlay.color || '#ffffff';
+        ctx.strokeStyle = 'rgba(15,23,42,.55)';
+        ctx.lineWidth = Math.max(1.5, Math.round(fontSize * 0.08));
+        const pos = textOverlay.position || 'center';
+        let tx = cssWidth / 2;
+        let ty = cssHeight / 2;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        if (pos === 'bottom-right') {
+          tx = cssWidth - pad;
+          ty = cssHeight - pad;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'bottom';
+        } else if (pos === 'bottom-left') {
+          tx = pad;
+          ty = cssHeight - pad;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'bottom';
+        } else if (pos === 'top-right') {
+          tx = cssWidth - pad;
+          ty = pad;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'top';
+        } else if (pos === 'top-left') {
+          tx = pad;
+          ty = pad;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+        }
+        ctx.strokeText(text, tx, ty);
+        ctx.fillText(text, tx, ty);
+        ctx.restore();
       }
 
       // Draw active brush stroke preview & cursor when in brush mode
@@ -585,6 +654,9 @@ export function CanvasStage({
       brushEnabled,
       interactionTool,
       brushSize,
+      flipY,
+      canvasFilter,
+      textOverlay,
     ]
   );
 
@@ -714,11 +786,21 @@ export function CanvasStage({
       }
       if (mode === 'brush' && onBrushStrokesChange) {
         const stageSize = getStageSize();
-        const srcPt = targetPointToSource(pt, { width: sourceWidth, height: sourceHeight }, stageSize, transform, fitMode);
+        const logicalSize = brushLogicalSize || { width: sourceWidth, height: sourceHeight };
+        const rawPt = targetPointToSource(pt, { width: sourceWidth, height: sourceHeight }, stageSize, transform, fitMode);
+        const srcPt: Point = {
+          x: rawPt.x * (logicalSize.width / Math.max(1, sourceWidth)),
+          y: rawPt.y * (logicalSize.height / Math.max(1, sourceHeight)),
+        };
+        const baseScale =
+          fitMode === 'cover'
+            ? Math.max(stageSize.width / Math.max(1, logicalSize.width), stageSize.height / Math.max(1, logicalSize.height))
+            : Math.min(stageSize.width / Math.max(1, logicalSize.width), stageSize.height / Math.max(1, logicalSize.height));
+        const logicalBrushSize = Math.max(4, Math.round(brushSize / Math.max(0.05, baseScale * transform.scale)));
         const newStroke: BrushStroke = {
           mode: interactionTool === 'erase' ? 'erase' : 'restore',
           points: [srcPt],
-          size: brushSize,
+          size: logicalBrushSize,
         };
         activeBrushStrokeRef.current = newStroke;
         setBrushRedoStack([]);
@@ -751,13 +833,18 @@ export function CanvasStage({
     const stageSize = getStageSize();
 
     if (dragModeRef.current === 'brush' && activeBrushStrokeRef.current && onBrushStrokesChange) {
-      const srcPt = targetPointToSource(
+      const logicalSize = brushLogicalSize || { width: sourceWidth, height: sourceHeight };
+      const rawPt = targetPointToSource(
         currentPt,
         { width: sourceWidth, height: sourceHeight },
         stageSize,
         transform,
         fitMode
       );
+      const srcPt: Point = {
+        x: rawPt.x * (logicalSize.width / Math.max(1, sourceWidth)),
+        y: rawPt.y * (logicalSize.height / Math.max(1, sourceHeight)),
+      };
       activeBrushStrokeRef.current.points.push(srcPt);
       const updated = [...brushStrokes.slice(0, -1), { ...activeBrushStrokeRef.current }];
       onBrushStrokesChange(updated);

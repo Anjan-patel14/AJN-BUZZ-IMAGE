@@ -398,10 +398,22 @@ export async function imageDimensions(file: File): Promise<{ width: number; heig
 
 export function pixelsFromPhysical(value: number, unit: PhysicalUnit, dpi = 300): number {
   const safeDpi = clamp(Number.isFinite(dpi) ? dpi : 300, 36, 1200);
-  const safeValue = Math.max(1, Number.isFinite(value) ? value : 1);
+  const safeValue =
+    unit === 'px'
+      ? Math.max(1, Number.isFinite(value) ? value : 1)
+      : Math.max(0.01, Number.isFinite(value) ? value : 1);
   if (unit === 'px') return Math.round(safeValue);
   const inches = unit === 'in' ? safeValue : unit === 'cm' ? safeValue / 2.54 : safeValue / 25.4;
   return Math.max(1, Math.round(inches * safeDpi));
+}
+
+export function physicalFromPixels(pixels: number, unit: PhysicalUnit, dpi = 300): number {
+  const safeDpi = clamp(Number.isFinite(dpi) ? dpi : 300, 36, 1200);
+  const safePx = Math.max(1, Number.isFinite(pixels) ? pixels : 1);
+  if (unit === 'px') return Math.round(safePx);
+  const inches = safePx / safeDpi;
+  const val = unit === 'in' ? inches : unit === 'cm' ? inches * 2.54 : inches * 25.4;
+  return Math.max(0.01, Number(val.toFixed(2)));
 }
 
 async function canvasBlob(canvas: HTMLCanvasElement, format: OutputFormat, quality = 0.86): Promise<Blob> {
@@ -610,18 +622,29 @@ export async function compressImage(file: File, options: CompressOptions): Promi
 
         if (format === 'image/png') {
           const single = await canvasBlob(canvas, format, 1);
-          const reached = single.size <= target;
-          return {
-            blob: single,
-            width,
-            height,
-            type: format,
-            targetBytes: target,
-            targetReached: reached,
-            note: reached
-              ? `Target reached: ${Math.max(1, Math.round(single.size / 1024))} KB.${capNote}`
-              : `PNG is lossless (${Math.max(1, Math.round(single.size / 1024))} KB vs ${Math.round(target / 1024)} KB target). Switch Output format to JPG or WebP to reach smaller KB limits.${capNote}`,
-          };
+          if (!smallest || single.size < smallest.blob.size) {
+            smallest = { blob: single, width, height };
+          }
+          options.onProgress?.(Math.min(95, Math.round(((pass + 1) / 11) * 100)));
+          if (single.size <= target) {
+            const scaleNote =
+              scale < 0.999
+                ? ` Scaled to ${width} × ${height} px to meet PNG target (switch to JPG/WebP to keep full resolution).`
+                : '';
+            return {
+              blob: single,
+              width,
+              height,
+              type: format,
+              targetBytes: target,
+              targetReached: true,
+              note: `Target reached: ${Math.max(1, Math.round(single.size / 1024))} KB (limit: ${Math.max(1, Math.round(target / 1024))} KB).${scaleNote}${capNote}`,
+            };
+          }
+          const ratio = Math.sqrt(target / Math.max(target + 1, single.size));
+          scale *= clamp(ratio * 0.88, 0.5, 0.84);
+          if (width <= 32 || height <= 32) break;
+          continue;
         }
 
         const candidate = await bestLossyAtSize(canvas, format, target);
@@ -789,7 +812,7 @@ export function detectSignatureInkBounds(
   }
 }
 
-function removeEdgeConnectedPaperBackground(
+export function removeEdgeConnectedPaperBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
@@ -944,61 +967,91 @@ function applySignatureInkRecolor(ctx: CanvasRenderingContext2D, width: number, 
   ctx.putImageData(img, 0, 0);
 }
 
-function applyBrushStrokesToCanvas(
+export function applyBrushStrokesToCanvas(
   ctx: CanvasRenderingContext2D,
   originalSource: CanvasImageSource,
   width: number,
   height: number,
   strokes: BrushStroke[],
-  recolorHex?: string
+  recolorHex?: string,
+  coordScaleX = 1,
+  coordScaleY = 1
 ) {
   if (!strokes || strokes.length === 0) return;
 
-  // Prepare a clean copy of original source for 'restore' strokes
+  const avgScale = (coordScaleX + coordScaleY) / 2;
   const restoreCanvas = makeCanvas(width, height);
+  const maskCanvas = makeCanvas(width, height);
   try {
     const rCtx = restoreCanvas.getContext('2d')!;
     rCtx.drawImage(originalSource, 0, 0, width, height);
     if (recolorHex) {
       applySignatureInkRecolor(rCtx, width, height, recolorHex);
     }
+    const mCtx = maskCanvas.getContext('2d')!;
 
     for (const stroke of strokes) {
       if (!stroke.points || stroke.points.length === 0) continue;
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = clamp(stroke.size, 2, 160);
+      const strokeWidth = clamp(stroke.size * avgScale, 2, 240);
 
       if (stroke.mode === 'erase') {
+        ctx.save();
         ctx.globalCompositeOperation = 'destination-out';
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = strokeWidth;
         ctx.strokeStyle = 'rgba(0,0,0,1)';
         ctx.fillStyle = 'rgba(0,0,0,1)';
-      } else {
-        // Restore ink along brush path
-        ctx.globalCompositeOperation = 'source-over';
-        const color = recolorHex || '#0f172a';
-        ctx.strokeStyle = color;
-        ctx.fillStyle = color;
-      }
-
-      if (stroke.points.length === 1) {
-        const pt = stroke.points[0]!;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, stroke.size / 2, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.beginPath();
-        ctx.moveTo(stroke.points[0]!.x, stroke.points[0]!.y);
-        for (let i = 1; i < stroke.points.length; i++) {
-          ctx.lineTo(stroke.points[i]!.x, stroke.points[i]!.y);
+        if (stroke.points.length === 1) {
+          const pt = stroke.points[0]!;
+          ctx.beginPath();
+          ctx.arc(pt.x * coordScaleX, pt.y * coordScaleY, strokeWidth / 2, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(stroke.points[0]!.x * coordScaleX, stroke.points[0]!.y * coordScaleY);
+          for (let i = 1; i < stroke.points.length; i++) {
+            ctx.lineTo(stroke.points[i]!.x * coordScaleX, stroke.points[i]!.y * coordScaleY);
+          }
+          ctx.stroke();
         }
-        ctx.stroke();
+        ctx.restore();
+      } else {
+        // True pixel restoration from original source along the brush path
+        mCtx.save();
+        mCtx.clearRect(0, 0, width, height);
+        mCtx.globalCompositeOperation = 'source-over';
+        mCtx.lineCap = 'round';
+        mCtx.lineJoin = 'round';
+        mCtx.lineWidth = strokeWidth;
+        mCtx.strokeStyle = '#000000';
+        mCtx.fillStyle = '#000000';
+        if (stroke.points.length === 1) {
+          const pt = stroke.points[0]!;
+          mCtx.beginPath();
+          mCtx.arc(pt.x * coordScaleX, pt.y * coordScaleY, strokeWidth / 2, 0, Math.PI * 2);
+          mCtx.fill();
+        } else {
+          mCtx.beginPath();
+          mCtx.moveTo(stroke.points[0]!.x * coordScaleX, stroke.points[0]!.y * coordScaleY);
+          for (let i = 1; i < stroke.points.length; i++) {
+            mCtx.lineTo(stroke.points[i]!.x * coordScaleX, stroke.points[i]!.y * coordScaleY);
+          }
+          mCtx.stroke();
+        }
+        mCtx.globalCompositeOperation = 'source-in';
+        mCtx.drawImage(restoreCanvas, 0, 0, width, height);
+        mCtx.restore();
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(maskCanvas, 0, 0, width, height);
+        ctx.restore();
       }
-      ctx.restore();
     }
   } finally {
     releaseCanvas(restoreCanvas);
+    releaseCanvas(maskCanvas);
   }
 }
 
@@ -1226,11 +1279,33 @@ export async function processImage(
     }
   }
 
+  if (
+    tool.workflow === 'compress' ||
+    tool.workflow === 'compress-target' ||
+    tool.workflow === 'signature-compress'
+  ) {
+    const targetKb = Number(options.targetKb || 0);
+    const useTarget =
+      tool.workflow === 'compress-target' ||
+      tool.workflow === 'signature-compress' ||
+      targetKb > 0;
+    const defaultKb = tool.workflow === 'signature-compress' ? 20 : 100;
+    return compressImage(file, {
+      mode: useTarget ? 'target' : 'auto',
+      targetBytes: useTarget ? Math.max(2048, Math.round((targetKb || defaultKb) * 1024)) : undefined,
+      format: options.format || (tool.workflow === 'signature-compress' ? 'image/jpeg' : undefined),
+      signal: options.signal,
+      onProgress: options.onProgress,
+    });
+  }
+
   const source = await decode(file);
   try {
     const format: OutputFormat =
       tool.workflow === 'to-jpg'
         ? 'image/jpeg'
+        : tool.workflow === 'jpg-to-png'
+        ? options.format || 'image/png'
         : ['remove-bg', 'signature-maker', 'signature-trim', 'signature-remove-bg', 'signature-png'].includes(
             tool.workflow
           )
@@ -1243,8 +1318,13 @@ export async function processImage(
       const safe = fitToSafeCanvas(source.width, source.height);
       const canvas = makeCanvas(safe.width, safe.height);
       try {
-        canvas.getContext('2d')!.drawImage(source.source, 0, 0, safe.width, safe.height);
+        const ctx = canvas.getContext('2d')!;
         const outFormat: OutputFormat = format === 'image/png' ? 'image/png' : 'image/jpeg';
+        if (outFormat === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, safe.width, safe.height);
+        }
+        ctx.drawImage(source.source, 0, 0, safe.width, safe.height);
         const raw = await canvasBlob(canvas, outFormat, quality);
         const withDpi = await setBlobDpi(raw, dpi);
         return {
@@ -1269,6 +1349,10 @@ export async function processImage(
         const ctx = canvas.getContext('2d')!;
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
+        if (format === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, safe.width, safe.height);
+        }
         ctx.drawImage(source.source, 0, 0, safe.width, safe.height);
         return {
           blob: await canvasBlob(canvas, format, quality),
@@ -1503,6 +1587,10 @@ export async function processImage(
       let canvas = makeCanvas(safe.width, safe.height);
       try {
         const ctx = canvas.getContext('2d')!;
+        if (format === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, safe.width, safe.height);
+        }
         ctx.drawImage(source.source, x, y, width, height, 0, 0, safe.width, safe.height);
         if (tool.workflow === 'signature-trim') {
           removeEdgeConnectedPaperBackground(
@@ -1544,17 +1632,37 @@ export async function processImage(
       const canvas = makeCanvas(safe.width, safe.height);
       try {
         const ctx = canvas.getContext('2d')!;
-        drawCoverCrop(
-          ctx,
-          source.source,
-          source.width,
-          source.height,
-          safe.width,
-          safe.height,
-          options.anchorX ?? 0.5,
-          options.anchorY ?? 0.5,
-          options.zoom ?? 1
-        );
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        if (format === 'image/jpeg' || (options.stageTransform && (options.stageTransform.scale < 1 || options.stageTransform.rotation !== 0))) {
+          ctx.fillStyle = options.backgroundColor || '#ffffff';
+          ctx.fillRect(0, 0, safe.width, safe.height);
+        }
+        if (options.stageTransform) {
+          drawTransformedImage(
+            ctx,
+            source.source,
+            { width: source.width, height: source.height },
+            { width: safe.width, height: safe.height },
+            options.stageTransform,
+            'cover'
+          );
+        } else {
+          drawCoverCrop(
+            ctx,
+            source.source,
+            source.width,
+            source.height,
+            safe.width,
+            safe.height,
+            options.anchorX ?? 0.5,
+            options.anchorY ?? 0.5,
+            options.zoom ?? 1,
+            options.angle ?? 0,
+            options.backgroundColor || '#ffffff',
+            options.flip === 'horizontal'
+          );
+        }
         return {
           blob: await canvasBlob(canvas, format, quality),
           width: safe.width,
@@ -1567,18 +1675,38 @@ export async function processImage(
     }
 
     if (tool.workflow === 'rotate') {
-      const angle = (((options.angle ?? 90) % 360) + 360) % 360;
-      const swap = angle === 90 || angle === 270;
-      const safe = fitToSafeCanvas(swap ? source.height : source.width, swap ? source.width : source.height);
+      const rawAngle = options.angle ?? 90;
+      const angle = ((rawAngle % 360) + 360) % 360;
+      const isRightAngle = Math.abs(angle % 90) < 0.01;
+      const swap = isRightAngle && (Math.round(angle) === 90 || Math.round(angle) === 270);
+      let outW = swap ? source.height : source.width;
+      let outH = swap ? source.width : source.height;
+      if (!isRightAngle) {
+        const rad = (angle * Math.PI) / 180;
+        const absCos = Math.abs(Math.cos(rad));
+        const absSin = Math.abs(Math.sin(rad));
+        outW = Math.max(1, Math.round(source.width * absCos + source.height * absSin));
+        outH = Math.max(1, Math.round(source.width * absSin + source.height * absCos));
+      }
+      const safe = fitToSafeCanvas(outW, outH);
+      const scaleFactor = Math.min(safe.width / Math.max(1, outW), safe.height / Math.max(1, outH));
       const canvas = makeCanvas(safe.width, safe.height);
       try {
         const ctx = canvas.getContext('2d')!;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        if (format === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, safe.width, safe.height);
+        }
         ctx.save();
         ctx.translate(safe.width / 2, safe.height / 2);
+        const flipH = options.flip === 'horizontal' || Boolean(options.stageTransform?.flipX);
+        const flipV = options.flip === 'vertical';
+        ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
         ctx.rotate((angle * Math.PI) / 180);
-        ctx.scale(options.flip === 'horizontal' ? -1 : 1, options.flip === 'vertical' ? -1 : 1);
-        const drawW = swap ? safe.height : safe.width;
-        const drawH = swap ? safe.width : safe.height;
+        const drawW = source.width * scaleFactor;
+        const drawH = source.height * scaleFactor;
         ctx.drawImage(source.source, -drawW / 2, -drawH / 2, drawW, drawH);
         ctx.restore();
         return {
@@ -1602,6 +1730,10 @@ export async function processImage(
         const ctx = canvas.getContext('2d')!;
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
+        if (format === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, safe.width, safe.height);
+        }
         ctx.drawImage(source.source, 0, 0, safe.width, safe.height);
         return {
           blob: await canvasBlob(canvas, format, quality),
@@ -1622,15 +1754,46 @@ export async function processImage(
     try {
       const ctx = canvas.getContext('2d')!;
 
-      if (tool.workflow === 'photo-editor') {
-        const b = options.brightness ?? 100;
-        const c = options.contrast ?? 100;
-        const s = options.saturation ?? 100;
-        const blur = options.blur ?? 0;
-        ctx.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%) blur(${blur}px)`;
+      if (
+        (tool.workflow === 'photo-editor' || tool.workflow === 'text-overlay') &&
+        options.stageTransform &&
+        !isDefaultTransform(options.stageTransform)
+      ) {
+        if (format === 'image/jpeg') {
+          ctx.fillStyle = options.backgroundColor || '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        if (tool.workflow === 'photo-editor') {
+          const b = options.brightness ?? 100;
+          const c = options.contrast ?? 100;
+          const s = options.saturation ?? 100;
+          const blur = options.blur ?? 0;
+          ctx.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%) blur(${blur}px)`;
+        }
+        drawTransformedImage(
+          ctx,
+          source.source,
+          { width: source.width, height: source.height },
+          { width: canvas.width, height: canvas.height },
+          options.stageTransform,
+          'fit'
+        );
+        ctx.filter = 'none';
+      } else {
+        if (format === 'image/jpeg') {
+          ctx.fillStyle = options.backgroundColor || '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        if (tool.workflow === 'photo-editor') {
+          const b = options.brightness ?? 100;
+          const c = options.contrast ?? 100;
+          const s = options.saturation ?? 100;
+          const blur = options.blur ?? 0;
+          ctx.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%) blur(${blur}px)`;
+        }
+        ctx.drawImage(source.source, 0, 0, canvas.width, canvas.height);
+        ctx.filter = 'none';
       }
-      ctx.drawImage(source.source, 0, 0, canvas.width, canvas.height);
-      ctx.filter = 'none';
 
       if (tool.workflow === 'text-overlay') {
         const text = (options.text || 'Sample Text').trim().slice(0, 140);
@@ -1744,7 +1907,9 @@ export async function processImage(
 
       // Auto-trim whitespace around signature ink (unless user explicitly dragged the signature on the page preview)
       const shouldAutoTrim =
-        (tool.workflow === 'signature-maker' || tool.workflow === 'signature-remove-bg') &&
+        (tool.workflow === 'signature-maker' ||
+          tool.workflow === 'signature-remove-bg' ||
+          tool.workflow === 'signature-png') &&
         options.autoTrim !== false &&
         !hasTransformOffset;
 
@@ -1803,6 +1968,9 @@ export async function processImage(
           const outBytes = new Uint8Array(await blob.slice(0, Math.min(blob.size, 65536)).arrayBuffer());
           const check = inspectJpegBinary(outBytes);
           verifiedClean = !check.hasExifOrAppMeta;
+        } else if (format === 'image/png') {
+          const outBytes = new Uint8Array(await blob.arrayBuffer());
+          verifiedClean = !inspectPngHasMetadataChunks(outBytes);
         }
         return {
           blob,
@@ -1815,6 +1983,9 @@ export async function processImage(
         };
       }
 
+      const qualitySavings =
+        file.size > 0 ? Math.round((1 - blob.size / file.size) * 100) : 0;
+
       return {
         blob,
         width: canvas!.width,
@@ -1822,8 +1993,10 @@ export async function processImage(
         type: format,
         dpi: isSigWorkflow ? dpi : undefined,
         note:
-          tool.workflow === 'dimension-check' || tool.workflow === 'quality-check'
+          tool.workflow === 'dimension-check'
             ? `${canvas!.width} × ${canvas!.height} px · ${Math.max(1, Math.round(blob.size / 1024))} KB`
+            : tool.workflow === 'quality-check'
+            ? `${canvas!.width} × ${canvas!.height} px · ${Math.max(1, Math.round(blob.size / 1024))} KB (${qualitySavings >= 0 ? `${qualitySavings}% smaller` : `${Math.abs(qualitySavings)}% larger`} vs ${Math.max(1, Math.round(file.size / 1024))} KB source)`
             : isSigWorkflow
             ? `${canvas!.width} × ${canvas!.height} px (${dpi} DPI) · ${
                 options.transparentBackground === false ? 'White background' : 'Transparent PNG'
@@ -1936,4 +2109,87 @@ function crc32(bytes: Uint8Array) {
     for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
   }
   return (c ^ 0xffffffff) >>> 0;
+}
+
+export function inspectPngHasMetadataChunks(bytes: Uint8Array): boolean {
+  if (bytes.length < 33 || bytes[0] !== 0x89 || bytes[1] !== 0x50) return false;
+  let offset = 8;
+  const metaTypes = new Set(['eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME']);
+  while (offset + 12 <= bytes.length) {
+    const len =
+      (((bytes[offset] ?? 0) << 24) |
+        ((bytes[offset + 1] ?? 0) << 16) |
+        ((bytes[offset + 2] ?? 0) << 8) |
+        (bytes[offset + 3] ?? 0)) >>>
+      0;
+    const type = String.fromCharCode(
+      bytes[offset + 4] ?? 0,
+      bytes[offset + 5] ?? 0,
+      bytes[offset + 6] ?? 0,
+      bytes[offset + 7] ?? 0
+    );
+    if (metaTypes.has(type)) return true;
+    if (type === 'IEND') break;
+    offset += 12 + len;
+  }
+  return false;
+}
+
+export function inspectJpegDpi(bytes: Uint8Array): number | null {
+  if (bytes.length < 18 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 18 <= bytes.length && bytes[offset] === 0xff) {
+    const marker = bytes[offset + 1]!;
+    if (marker === 0xda || marker === 0xd9) break;
+    const length = ((bytes[offset + 2] ?? 0) << 8) | (bytes[offset + 3] ?? 0);
+    if (
+      marker === 0xe0 &&
+      bytes[offset + 4] === 0x4a &&
+      bytes[offset + 5] === 0x46 &&
+      bytes[offset + 6] === 0x49 &&
+      bytes[offset + 7] === 0x46 &&
+      bytes[offset + 8] === 0x00
+    ) {
+      const units = bytes[offset + 11]!;
+      const xDensity = ((bytes[offset + 12] ?? 0) << 8) | (bytes[offset + 13] ?? 0);
+      if (units === 1) return xDensity;
+      if (units === 2) return Math.round(xDensity * 2.54);
+      return null;
+    }
+    offset += 2 + length;
+  }
+  return null;
+}
+
+export function inspectPngDpi(bytes: Uint8Array): number | null {
+  if (bytes.length < 33 || bytes[0] !== 0x89 || bytes[1] !== 0x50) return null;
+  let offset = 8;
+  while (offset + 12 <= bytes.length) {
+    const len =
+      (((bytes[offset] ?? 0) << 24) |
+        ((bytes[offset + 1] ?? 0) << 16) |
+        ((bytes[offset + 2] ?? 0) << 8) |
+        (bytes[offset + 3] ?? 0)) >>>
+      0;
+    const type = String.fromCharCode(
+      bytes[offset + 4] ?? 0,
+      bytes[offset + 5] ?? 0,
+      bytes[offset + 6] ?? 0,
+      bytes[offset + 7] ?? 0
+    );
+    if (type === 'pHYs' && len === 9 && offset + 17 <= bytes.length) {
+      const ppmX =
+        (((bytes[offset + 8] ?? 0) << 24) |
+          ((bytes[offset + 9] ?? 0) << 16) |
+          ((bytes[offset + 10] ?? 0) << 8) |
+          (bytes[offset + 11] ?? 0)) >>>
+        0;
+      const unit = bytes[offset + 16]!;
+      if (unit === 1) return Math.round(ppmX * 0.0254);
+      return null;
+    }
+    if (type === 'IEND') break;
+    offset += 12 + len;
+  }
+  return null;
 }

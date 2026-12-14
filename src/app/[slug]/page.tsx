@@ -35,7 +35,13 @@ export default async function ToolPage({ params }: { params: Promise<{ slug: str
 
   const guide = getToolDetailedGuide(tool);
   const mergedFaqs = [...tool.faq, ...guide.extraFaqs];
-  const related = IMAGE_TOOLS.filter(t => t.id !== tool.id && (t.category === tool.category || t.seoKeywords.some(k => tool.seoKeywords.includes(k)))).slice(0, 6);
+  const primaryRelated = IMAGE_TOOLS.filter(
+    (t) => t.id !== tool.id && (t.category === tool.category || t.seoKeywords.some((k) => tool.seoKeywords.includes(k)))
+  );
+  const fallbackRelated = IMAGE_TOOLS.filter(
+    (t) => t.id !== tool.id && t.featured && !primaryRelated.some((r) => r.id === t.id)
+  );
+  const related = [...primaryRelated, ...fallbackRelated].slice(0, 6);
 
   const graph: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -49,6 +55,11 @@ export default async function ToolPage({ params }: { params: Promise<{ slug: str
         applicationCategory: 'MultimediaApplication',
         operatingSystem: 'Any',
         browserRequirements: 'Requires a modern browser with File and Canvas APIs',
+        offers: {
+          '@type': 'Offer',
+          price: '0',
+          priceCurrency: 'USD',
+        },
         featureList: [tool.description, tool.formats],
       },
       {
@@ -60,14 +71,28 @@ export default async function ToolPage({ params }: { params: Promise<{ slug: str
         ],
       },
       {
+        '@type': 'HowTo',
+        name: `How to use ${tool.name}`,
+        description: guide.purpose,
+        totalTime: 'PT1M',
+        step: guide.steps.map((text, index) => ({
+          '@type': 'HowToStep',
+          position: index + 1,
+          name: `Step ${index + 1}`,
+          text,
+        })),
+      },
+      {
         '@type': 'ImageObject',
         contentUrl: `${SITE_URL}/seo-tools/${tool.id}.svg`,
         url: `${SITE_URL}/seo-tools/${tool.id}.svg`,
+        width: 1200,
+        height: 675,
         caption: `${tool.name} — AJN BUZZ IMAGE`,
       },
       {
         '@type': 'FAQPage',
-        mainEntity: mergedFaqs.map(item => ({
+        mainEntity: mergedFaqs.map((item) => ({
           '@type': 'Question',
           name: item.question,
           acceptedAnswer: { '@type': 'Answer', text: item.answer },
@@ -80,7 +105,10 @@ export default async function ToolPage({ params }: { params: Promise<{ slug: str
     <Page>
       <main className="section tool-page">
         <div className="container">
-          <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(graph) }} />
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{ __html: JSON.stringify(graph).replace(/</g, '\\u003c') }}
+          />
           <nav className="breadcrumb" aria-label="Breadcrumb">
             <Link href="/">AJN BUZZ IMAGE</Link>
             <span>/</span>

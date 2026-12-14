@@ -8,7 +8,9 @@ function clamp(value, min, max) {
 
 function pixelsFromPhysical(value, unit, dpi = 300) {
   const safeDpi = clamp(Number.isFinite(dpi) ? dpi : 300, 36, 1200);
-  const safeValue = Math.max(1, Number.isFinite(value) ? value : 1);
+  const safeValue = unit === 'px'
+    ? Math.max(1, Number.isFinite(value) ? value : 1)
+    : Math.max(0.01, Number.isFinite(value) ? value : 1);
   if (unit === 'px') return Math.round(safeValue);
   const inches = unit === 'in' ? safeValue : unit === 'cm' ? safeValue / 2.54 : safeValue / 25.4;
   return Math.max(1, Math.round(inches * safeDpi));
@@ -344,23 +346,32 @@ self.onmessage = async (event) => {
           if (format === 'image/png') {
             const single = await canvasBlob(canvas, format, 1);
             releaseCanvas(canvas);
-            const reached = single.size <= target;
-            self.postMessage({
-              id,
-              ok: true,
-              result: {
-                blob: single,
-                width: w,
-                height: h,
-                type: format,
-                targetBytes: target,
-                targetReached: reached,
-                note: reached
-                  ? `Target reached: ${Math.max(1, Math.round(single.size / 1024))} KB.${capNote}`
-                  : `PNG is lossless (${Math.max(1, Math.round(single.size / 1024))} KB vs ${Math.round(target / 1024)} KB target). Switch Output format to JPG or WebP to reach smaller KB limits.${capNote}`,
-              },
-            });
-            return;
+            if (!smallest || single.size < smallest.blob.size) {
+              smallest = { blob: single, width: w, height: h };
+            }
+            const pct = Math.min(95, Math.round(((pass + 1) / 11) * 100));
+            self.postMessage({ id, progress: pct });
+            if (single.size <= target) {
+              const scaleNote = scale < 0.999 ? ` Scaled to ${w} × ${h} px to meet PNG target (switch to JPG/WebP to keep full resolution).` : '';
+              self.postMessage({
+                id,
+                ok: true,
+                result: {
+                  blob: single,
+                  width: w,
+                  height: h,
+                  type: format,
+                  targetBytes: target,
+                  targetReached: true,
+                  note: `Target reached: ${Math.max(1, Math.round(single.size / 1024))} KB (limit: ${Math.max(1, Math.round(target / 1024))} KB).${scaleNote}${capNote}`,
+                },
+              });
+              return;
+            }
+            const ratio = Math.sqrt(target / Math.max(target + 1, single.size));
+            scale *= clamp(ratio * 0.88, 0.5, 0.84);
+            if (w <= 32 || h <= 32) break;
+            continue;
           }
 
           const candidate = await bestLossyAtSize(canvas, format, target, (step, totalSteps) => {
@@ -454,7 +465,7 @@ self.onmessage = async (event) => {
             bgSafe.height,
             options.amount ?? 38,
             options.backgroundColor || '#ffffff',
-            28
+            options.softness ?? 28
           );
           if (busyBackground) {
             busyBgWarning = ' Note: Original background looks busy or uneven; background fill works best on plain, evenly lit walls.';
